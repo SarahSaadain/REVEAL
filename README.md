@@ -301,7 +301,7 @@ We also compared simulated reads with the copy number in the assembly.
 
 | SCG depth | Old median: worst shift vs full data | Window median (250 bp) |
 |---|---|---|
-| below 1x | up to +94 % (Dmel), +113 % (dog) | within 6 % (Dmel), 12 % (dog) |
+| below 1x (tested to 0.25x) | up to +94 % (Dmel), +113 % (dog) | within 6 % (Dmel), 12 % (dog) |
 | 1-3x | -7 to +36 % | within 7 % (Dmel), 12 % (dog) |
 | 3x or more | -3 to +11 % | within 4 % (Dmel) |
 
@@ -311,8 +311,8 @@ With the old median, below 3x only 2-9 % are.
 At normal depth, accuracy against the assembly copy number is unchanged.
 
 Recommendations:
-- Aim for at least 1x SCG depth.
-- Below 1x, estimates are usable but noisier per feature.
+- Aim for at least 1x SCG depth. Compare samples at different depths with care below 3x.
+- Below 1x, estimates are biased upward and noisier per feature. Below 0.5x, do not use them.
 - Samples with no SCG coverage are refused (normalization factor is zero).
 
 ### How accurate is each result?
@@ -325,7 +325,19 @@ REVEAL reports this in three places:
 The interval measures noise: low depth, short features, patchy coverage and disagreeing SCGs.
 It does not cover the biases listed below.
 On reads thinned from 13 real samples, the interval contained the full-data value for 96 % of features at 1-3x and 98 % at 3x or more.
-Below 0.5x it did so for only 83 %, because the estimates there run high.
+Below 1x it is too narrow, because the estimates there run high (see below).
+
+### Why copy numbers rise at low depth
+
+At low depth, most SCG windows hold only 0, 1 or 2 reads.
+Their median falls below the true depth, so the SCG factor is too low.
+Dividing by a factor that is too low pushes copy numbers up.
+Multi-copy features are measured well themselves, so they carry the full error.
+Features near one copy are sparse too, and their own error partly cancels it.
+In thinning tests, multi-copy TEs read about 10-12 % high at 0.5-1x SCG depth and about 5-7 % high at 1-3x.
+Below 0.5x the error grows quickly.
+The guard refuses a sample only when the SCG factor is 0, which with the window median almost never happens.
+Details: [docs/validation.md](docs/validation.md#5-thinning-tests-source-of-the-low-depth-bias-and-the-95--interval).
 
 ### Known limits
 

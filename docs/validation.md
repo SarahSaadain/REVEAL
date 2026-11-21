@@ -7,6 +7,7 @@ It asks four questions.
 2. Do short, damaged reads (historic or ancient DNA) change the estimate?
 3. How does the estimate change when sequencing depth drops?
 4. Does the 250 bp window median fix the low-depth bias of the old plain median?
+5. Where does the remaining low-depth bias come from, and does the reported 95 % interval hold?
 
 The short version is in the README, section [Copy number and sequencing depth](../README.md#copy-number-and-sequencing-depth).
 
@@ -15,7 +16,9 @@ The short version is in the README, section [Copy number and sequencing depth](.
 - With simulated reads at about 20x, *D. melanogaster* TE estimates match the assembly copy number. The median shift is -0.8 % for modern read lengths.
 - Short, damaged reads lower TE estimates by about 12-13 % in *D. melanogaster*. Dog *AMY2B* and human *AMY1A* change by 2 % or less.
 - With the old plain median, estimates rise at low depth. Below 1x SCG depth the median shift reached +94 % (*D. melanogaster*) and +113 % (dog).
-- The 250 bp window median keeps the median shift within 6 % (*D. melanogaster*) and 12 % (dog) at all tested depths.
+- The 250 bp window median keeps the median shift within 6 % (*D. melanogaster*) and 12 % (dog) down to about 0.25x.
+- Below about 0.5x SCG depth, estimates rise again with the window median. The cause is the SCG factor: at low depth it is measured too low, so copy numbers come out too high. Multi-copy features carry the full error (section 5).
+- The 95 % interval from `REVEAL covstats` contains the full-data value for 96 % of features at 1-3x and 98 % at 3x or more. Below 1x it is too narrow.
 - At 3x SCG depth or more, both statistics agree with the assembly truth to within a few percent.
 - Real human reads gave *AMY1A* about 30 % below the assembly count. Simulated reads from the same assemblies did not. The cause was not tested.
 
@@ -82,6 +85,7 @@ REVEAL stops when the SCG normalisation factor is 0.
 In the runs with the old plain median, this refused two read sets: chopped Clup04 and chopped Clup05 at fraction 0.05.
 In these sets, 71 % and 68 % of SCG positions had no reads.
 They are not counted as results of the plain median.
+With the window median the guard refuses far fewer samples (section 5).
 
 ## How the truth was derived
 
@@ -305,6 +309,82 @@ An interpolated median still failed below 1x (*D. melanogaster*: +15.1 to +27.4 
 A plain mean was not used.
 In *D. melanogaster* at full depth, an SCG factor from plain means was up to 1.11 times the median factor, because of repeats inside SCGs.
 
+### 5. Thinning tests: source of the low-depth bias, and the 95 % interval
+
+These tests use REVEAL with `--window 250` and the bootstrap interval (`cn_lo`, `cn_hi`) directly, not offline recomputation.
+They use 13 samples: 5 dog samples with the *AMY2B* library (10-22x SCG depth) and 8 insect samples with a library of about 1,500 TEs (7-22x).
+No BAM files were used.
+Instead, reads were rebuilt from the coverage of each `.so` file: a read starts where coverage rises and ends where it drops.
+The rebuilt reads give back the exact coverage.
+A random fraction of them was kept (`docs/validation/thinning/thin.py`).
+Only features at 0.5 copies or more at full data are counted.
+
+Two tests were run.
+
+- **All reads thinned** to 50, 20, 10, 5 and 2 %. The expected value is the full-data copy number.
+- **Only SCG reads thinned** to 50, 20, 10, 5, 2 and 1 %. Feature reads stay as they are. The expected value is the full-data copy number divided by the fraction kept. Any deviation then comes from the SCG factor alone. This test ran with both the window median and the old plain median.
+
+![All reads thinned](img/validation/thinning_all_reads.png)
+
+*All reads thinned. Left: estimate divided by the full-data value, median per thinned sample. Right: share of features whose 95 % interval contains the full-data value.*
+
+![Only SCG reads thinned](img/validation/thinning_scg_only.png)
+
+*Only SCG reads thinned. Left: estimate divided by the expected value, median per thinned sample, window median and old plain median. Right: share of features whose 95 % interval contains the expected value (window median).*
+
+Median shift over features, and the share of 95 % intervals that contain the expected value:
+
+| SCG depth | All reads thinned: insect TEs | All reads thinned: dog *AMY2B* | Interval holds | SCG only: old median | SCG only: window median | Interval holds |
+|---|---|---|---|---|---|---|
+| below 0.5x | +29 % | +61 % | 83 % | +251 % | +63 % | 40 % |
+| 0.5-1x | +10 % | +10 % | 92 % | +20 % | +14 % | 88 % |
+| 1-3x | +5 % | +7 % | 96 % | +14 % | +7 % | 98 % |
+| 3x or more | +2 % | -2 % | 98 % | +6 % | +1 % | 100 % |
+
+The SCG-only test reaches much lower depths (down to 0.003x) than the all-reads test, so the rows below 0.5x are not comparable between the two.
+
+**Where the bias comes from.**
+At low depth, most 250 bp windows on an SCG hold 0, 1 or 2 reads.
+The median of such sparse windows falls below the true mean depth.
+So the SCG factor comes out too low.
+Dividing by a factor that is too low pushes every copy number up.
+Example: true SCG depth 0.5x, a TE with 10 copies at 5x.
+If the factor is measured as 0.44x, the TE gets 5 / 0.44 = 11.4 copies, 13 % too high.
+The TE itself is measured well, because its windows hold many reads.
+The old plain median has the same problem, more strongly, because it sticks to whole numbers.
+
+**Uniformly thin samples.**
+When the whole sample is thin, features are thin too.
+A feature near one copy is about as sparse as the SCGs.
+Its own estimate is too low by about the same amount, and the two errors cancel.
+A multi-copy feature is measured well, so nothing cancels the low factor.
+Median shift for the insect TEs, by copy number at full data:
+
+| SCG depth | Copies | Only SCG reads thinned | All reads thinned |
+|---|---|---|---|
+| 0.5-1x | 0.5-2 | +13.5 % | +6.7 % |
+| | 2-5 | +13.5 % | +10.2 % |
+| | 5-20 | +13.5 % | +11.3 % |
+| | more than 20 | +13.5 % | +12.2 % |
+| 1-3x | 0.5-2 | +6.7 % | +3.3 % |
+| | more than 20 | +6.8 % | +6.5 % |
+| 3x or more | all | +1.2 % | +1.8 to +2.7 % |
+
+So a uniformly thin sample halves the bias for features near one copy, but multi-copy TEs keep almost all of it.
+Samples at different depths can then differ by depth alone: at 0.5-1x a multi-copy TE reads about 10-12 % higher than at full depth.
+
+**The 95 % interval.**
+The interval resamples the windows of each feature and the SCGs.
+It covers noise, not the downward error of the SCG factor.
+It holds at 1x or more (96-100 %).
+Below 1x it is too narrow, because the estimates are biased there.
+
+**The coverage guard with the window median.**
+The guard stops only when the SCG factor is 0.
+With the old plain median, it refused 29 of 91 SCG-only thinned runs.
+With the window median it refused 2 of 91, and samples down to 0.003x SCG depth gave output, with copy numbers about 20 times too high.
+REVEAL now logs a warning below 1x, but it does not refuse such samples.
+
 ### SCG spread
 
 At full data, the normalised SCG values differ little between SCGs.
@@ -318,6 +398,7 @@ The standard deviation over the 20 SCGs is 0.04-0.14 copies in *D. melanogaster*
 - **Clean SCGs.** The *D. melanogaster* SCGs have few repeats. The window median and the plain median both fail if repeats or high-depth regions cover more than half of the windows of an SCG. This case was not tested.
 - **Window-median results are offline.** They come from the `.so` files of runs with the plain median, not from runs of REVEAL with `--window 250`. The new code uses the same rule. The normalised `.so` file stores depths with two decimals, so values can differ slightly.
 - **Human real reads** give *AMY1A* about 30 % below the assembly count. The cause is unknown.
+- **Thinning tests use rebuilt reads.** Reads were rebuilt from coverage, not taken from BAM files. Read lengths are an approximation. Real subsampled reads may behave slightly differently.
 - **Small sample numbers**: three historic and three modern *D. melanogaster* samples, two of each for dog, six modern and two ancient humans.
 
 ## Reproducing
@@ -345,6 +426,14 @@ It writes the four PNG files to `docs/img/validation/` and prints the numbers us
 | `dmel_scg_spread.tsv`, `dog_scg_spread.tsv` | spread of normalised SCG values |
 | `hsap_estimates.tsv` | human estimates (plain median) and truth per read set and gene |
 | `hsap_window_stats.tsv` | human: per-sequence plain median, interpolated median and window medians from the `.so` data |
+
+### Thinning tests
+
+```bash
+docs/validation/thinning/run_thinning.sh <workdir> <sample>_coverage.tsv.gz ...
+```
+
+The input is the raw `.so` file of each sample (from `REVEAL bam2so`). The script thins the reads, runs `normalize` and `covstats`, and draws both figures. `plot_thinning.py` labels samples whose name starts with `Clup` as dog and all others as the insect TE library.
 
 ### The full validation
 
