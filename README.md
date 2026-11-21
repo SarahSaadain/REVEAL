@@ -315,6 +315,18 @@ Recommendations:
 - Below 1x, estimates are usable but noisier per feature.
 - Samples with no SCG coverage are refused (normalization factor is zero).
 
+### How accurate is each result?
+
+REVEAL reports this in three places:
+- `REVEAL normalize` logs the raw SCG depth and writes it to `<outfile>.report.tsv`, with a depth class (`>=3x`, `1-3x`, `<1x`). Below 1x it logs a warning.
+- `REVEAL covstats --norm-report <report>` copies the depth and class into every row. It also adds `cn_lo` and `cn_hi`, a 95 % bootstrap interval for each copy number.
+- `REVEAL plot --stats <covstats.tsv>` draws the copy number as a dashed line with its interval as a band, and labels the SCG depth.
+
+The interval measures noise: low depth, short features, patchy coverage and disagreeing SCGs.
+It does not cover the biases listed below.
+On reads thinned from 13 real samples, the interval contained the full-data value for 96 % of features at 1-3x and 98 % at 3x or more.
+Below 0.5x it did so for only 83 %, because the estimates there run high.
+
 ### Known limits
 
 - Short, damaged (ancient) reads underestimate TE copy number by about 12-15 % in *D. melanogaster*. Old, diverged copies attract few short reads.

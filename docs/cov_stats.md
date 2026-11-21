@@ -40,6 +40,8 @@ Memory usage is O(number of sequences), not O(number of positions).
 | `sampleid` | Value of `--sample-id` |
 | `seq_len` | Number of positions in the sequence |
 | `median_cov` | Window median of coverage. The sequence is cut into 250 bp windows (`--window`). The value is the median of the window mean coverages. A sequence shorter than one window gets its plain mean. `--window 0` gives the plain median of all positions (old behaviour). When data is SCG-normalised this is a copy-number proxy (1 = single-copy, 2 = duplicated, etc.). See [Copy number and sequencing depth](../README.md#copy-number-and-sequencing-depth). |
+| `cn_lo`, `cn_hi` | 95 % bootstrap interval of `median_cov` (`--bootstrap`, default 200 rounds). Each round resamples the feature's windows and the SCGs. Wide intervals come from low depth, short features, patchy coverage or disagreeing SCGs. NaN for features with fewer than 3 windows. Biases are not covered (see [validation](validation.md)). |
+| `scg_depth`, `depth_class` | Raw SCG depth of the sample and its class (`>=3x`, `1-3x`, `<1x`). Only with `--norm-report`. |
 | `mean_cov` | Mean coverage across all positions. Unlike `median_cov` it is pulled up by coverage spikes, so `mean_cov` clearly above `median_cov` points to a few very deeply covered regions (e.g. a short sub-sequence attracting multi-mapping reads). Use `median_cov` as the copy-number proxy and `mean_cov` as a cross-check. |
 | `mad_cov` | Median absolute deviation (MAD) of per-position coverage. Defined as `median(|cov_i − median_cov|)`. Measures how spread-out coverage is around the median while being resistant to outliers (e.g. a single deep-coverage spike does not inflate it the way standard deviation would). A low MAD relative to the median means coverage is flat and uniform; a high MAD means coverage is patchy or uneven. |
 | `cv_cov` | Coefficient of variation: `MAD / median_cov`. Scale-independent: a sequence with median 2 and MAD 0.4 has the same `cv_cov` (0.2) as one with median 50 and MAD 10, making it useful for comparing coverage evenness across sequences at very different copy numbers. Values close to 0 indicate flat, uniform coverage; values > 0.5 suggest substantial patchiness. Set to NaN when `median_cov = 0` (no coverage at all). |
@@ -71,7 +73,7 @@ Memory usage is O(number of sequences), not O(number of positions).
 ### Usage
 
 ```
-REVEAL covstats --so FILE --sample-id ID [--outfile FILE] [--window N]
+REVEAL covstats --so FILE --sample-id ID [--outfile FILE] [--window N] [--bootstrap N] [--seed N] [--norm-report FILE]
 ```
 
 | Argument | Default | Description |
@@ -80,6 +82,10 @@ REVEAL covstats --so FILE --sample-id ID [--outfile FILE] [--window N]
 | `--sample-id` | required | Sample identifier written into the output |
 | `--outfile` / `-o` | `<sample_id>.covstats.tsv` | Output TSV path |
 | `--window` | `250` | Window size in bp for `median_cov`. `0` gives the plain median (old behaviour). Use the same value as for `REVEAL normalize`. |
+| `--bootstrap` | `200` | Bootstrap rounds for `cn_lo`/`cn_hi`; `0` turns it off. |
+| `--seed` | `1` | Random seed for the bootstrap. |
+| `--scg-end` | `_scg` | Suffix of SCG names, for resampling the SCGs. |
+| `--norm-report` | none | Report written by `REVEAL normalize`; adds `scg_depth` and `depth_class`. |
 
 ---
 

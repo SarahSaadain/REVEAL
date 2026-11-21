@@ -17,6 +17,8 @@ Output columns
   seq_len      number of positions in the sequence
   median_cov   median of 250 bp window mean coverages (--window); copy-number proxy when SCG-normalised
   mean_cov     mean coverage; sensitive to spikes, compare against median_cov
+  cn_lo, cn_hi 95 % bootstrap interval of median_cov (--bootstrap; NaN below 3 windows)
+  scg_depth, depth_class  raw SCG depth of the sample (only with --norm-report)
   mad_cov      median absolute deviation of coverage (robust spread)
   cv_cov       MAD / median; scale-independent variation (NaN if median=0)
   max_cov      peak coverage
@@ -41,12 +43,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from modules import SeqEntryReader, window_median
+from modules import SeqEntryReader, window_median, window_means
 
 log = logging.getLogger(__name__)
 
 
-def compute_stats(filepath: Path, sample_id: str, window: int = 0) -> pd.DataFrame:
+def compute_stats(filepath: Path, sample_id: str, window: int = 0, bootstrap: int = 0,
+                  scg_suffix: str = "_scg", seed: int = 1) -> pd.DataFrame:
     """
     Stream through the .so file and compute per-sequence statistics in one pass.
     Never materialises per-position rows — memory is O(number of sequences).
@@ -72,10 +75,12 @@ def compute_stats(filepath: Path, sample_id: str, window: int = 0) -> pd.DataFra
     median_alt  : median alt allele count across SNP positions
     """
     records = []
+    wmeans = []  # window means per sequence, for the bootstrap interval
 
     for se in SeqEntryReader(str(filepath)):
         vals = np.asarray(se.cov, dtype=np.float32)
         seq_len = len(vals)
+        wmeans.append(window_means(vals, window) if bootstrap > 0 else None)
 
         median_cov  = window_median(vals, window)
         mean_cov    = float(np.mean(vals))
@@ -109,7 +114,41 @@ def compute_stats(filepath: Path, sample_id: str, window: int = 0) -> pd.DataFra
             "median_alt":  round(median_alt,  3),
         })
 
-    return pd.DataFrame(records) if records else pd.DataFrame()
+    if not records:
+        return pd.DataFrame()
+    df = pd.DataFrame(records)
+    if bootstrap > 0:
+        df["cn_lo"], df["cn_hi"] = bootstrap_ci(df, wmeans, bootstrap, scg_suffix, seed)
+    return df
+
+
+def bootstrap_ci(df: pd.DataFrame, wmeans: list, nboot: int, scg_suffix: str, seed: int):
+    """
+    95 % interval of each copy number (median_cov) by bootstrap.
+    Each round resamples the feature's windows (median of window means) and the SCGs
+    (mean of their window medians, relative to its full-data value), and takes the ratio.
+    So the interval grows with low depth, few windows (short features), patchy coverage
+    and disagreeing SCGs. NaN for features with fewer than 3 windows.
+    Systematic biases (short reads, diverged copies, cross-mapping) are not covered.
+    """
+    rng = np.random.default_rng(seed)
+    is_scg = df["seqid"].str.endswith(scg_suffix).to_numpy()
+    scg_meds = np.array([np.median(w) for w, s in zip(wmeans, is_scg) if s and w is not None])
+    if len(scg_meds) >= 3 and scg_meds.mean() > 0:
+        pick = rng.integers(0, len(scg_meds), (nboot, len(scg_meds)))
+        rel_factor = scg_meds[pick].mean(axis=1) / scg_meds.mean()
+    else:
+        rel_factor = np.ones(nboot)  # too few SCGs to resample: factor treated as exact
+    lo, hi = [], []
+    for w in wmeans:
+        if w is None or len(w) < 3:
+            lo.append(np.nan); hi.append(np.nan)
+            continue
+        pick = rng.integers(0, len(w), (nboot, len(w)))
+        cn = np.median(w[pick], axis=1) / np.where(rel_factor > 0, rel_factor, np.nan)
+        q = np.nanquantile(cn, [0.025, 0.975])
+        lo.append(round(float(q[0]), 3)); hi.append(round(float(q[1]), 3))
+    return lo, hi
 
 
 def main():
@@ -141,6 +180,24 @@ def main():
              "0 uses the plain median of per-position coverage (old behaviour). (default: 250)",
     )
 
+    parser.add_argument(
+        "--bootstrap", type=int, default=200, metavar="N",
+        help="Bootstrap rounds for the 95 %% copy-number interval cn_lo/cn_hi; 0 = off (default: 200). "
+             "Needs --window > 0.",
+    )
+    parser.add_argument(
+        "--seed", type=int, default=1, metavar="N",
+        help="Random seed for the bootstrap (default: 1).",
+    )
+    parser.add_argument(
+        "--scg-end", type=str, default="_scg", metavar="STR", dest="scgend",
+        help="Suffix that identifies single-copy-gene entries (default: _scg).",
+    )
+    parser.add_argument(
+        "--norm-report", type=Path, metavar="FILE", default=None, dest="norm_report",
+        help="Report from REVEAL normalize; adds the sample's raw SCG depth and depth class to every row.",
+    )
+
     args = parser.parse_args()
 
     if not args.so.is_file():
@@ -149,11 +206,17 @@ def main():
     outfile = args.outfile if args.outfile else Path(f"{args.sample_id}.covstats.tsv")
 
     log.info("Parsing %s (sample_id=%s)", args.so.name, args.sample_id)
-    stats = compute_stats(args.so, args.sample_id, args.window)
+    stats = compute_stats(args.so, args.sample_id, args.window,
+                          args.bootstrap if args.window > 0 else 0, args.scgend, args.seed)
 
     if stats.empty:
         log.error("No coverage data found in %s. Exiting.", args.so)
         sys.exit(1)
+
+    if args.norm_report:
+        rep = pd.read_csv(args.norm_report, sep="\t")
+        stats["scg_depth"] = rep.loc[0, "scg_depth"]
+        stats["depth_class"] = rep.loc[0, "depth_class"]
 
     stats.to_csv(outfile, sep="\t", index=False)
     log.info("Stats written to %s  (%d sequences)", outfile, len(stats))

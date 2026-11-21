@@ -230,16 +230,9 @@ def window_median(cov, window: int) -> float:
     A last window shorter than window/2 is dropped; a sequence of at most one window
     returns its plain mean.
     """
-    cov = np.asarray(cov, dtype=float)
     if window <= 0:
-        return float(np.median(cov))
-    if len(cov) <= window:
-        return float(cov.mean())
-    nfull = len(cov) // window
-    means = list(cov[:nfull * window].reshape(nfull, window).mean(axis=1))
-    if len(cov) - nfull * window >= window / 2:
-        means.append(cov[nfull * window:].mean())
-    return float(np.median(means))
+        return float(np.median(np.asarray(cov, dtype=float)))
+    return float(np.median(window_means(cov, window)))
 
 
 class NormFactor:
@@ -296,7 +289,19 @@ class NormFactor:
         return normfactor
 
     @classmethod
+    def getNormStats(cls, filename:str, scg_suffix:str, min_end_distance: int, quanitle:int, window:int=0):
+        # (factor, n_scg, zero_fraction); the factor is the raw SCG depth of the sample
+        scgs=[se for se in SeqEntryReader(filename) if se.seqname.endswith(scg_suffix)]
+        if len(scgs)==0:
+            raise Exception("Cannot normalize without single copy genes")
+        return NormFactor.computeNormStats(scgs,min_end_distance,quanitle,window)
+
+    @classmethod
     def computeNormFactorForSe(cls, seqEntries: list, minDistance:int,quantile:int,window:int=0):
+        return NormFactor.computeNormStats(seqEntries,minDistance,quantile,window)[0]
+
+    @classmethod
+    def computeNormStats(cls, seqEntries: list, minDistance:int,quantile:int,window:int=0):
         assert quantile<50 and quantile>=0
         assert minDistance >=0
         per_scg_medians=[]
@@ -328,7 +333,30 @@ class NormFactor:
                 "be computed. Please check your sequencing depth or input data."
             )
 
-        return normfactor
+        return normfactor, len(per_scg_medians), zero_positions/total_positions
+
+
+def depth_class(scg_depth: float) -> str:
+    # bands from docs/validation.md: shift vs full data grows below 3x and per-feature noise below 1x
+    if scg_depth >= 3:
+        return ">=3x"
+    if scg_depth >= 1:
+        return "1-3x"
+    return "<1x"
+
+
+def window_means(cov, window: int):
+    # the window means behind window_median (same edge rules); None if window <= 0
+    cov = np.asarray(cov, dtype=float)
+    if window <= 0:
+        return None
+    if len(cov) <= window:
+        return np.array([cov.mean()])
+    nfull = len(cov) // window
+    means = list(cov[:nfull * window].reshape(nfull, window).mean(axis=1))
+    if len(cov) - nfull * window >= window / 2:
+        means.append(cov[nfull * window:].mean())
+    return np.asarray(means)
 
 
 

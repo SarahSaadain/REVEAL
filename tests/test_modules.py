@@ -648,3 +648,33 @@ def test_covstats_median_cov_uses_window(tmp_path):
 
     assert compute_stats(p, "s", 0).loc[0, "median_cov"] == 2.0  # old median
     assert abs(compute_stats(p, "s", 250).loc[0, "median_cov"] - 2.5) < 0.1
+
+
+def test_depth_class_bounds():
+    from modules import depth_class
+    assert depth_class(0.99) == "<1x" and depth_class(1) == "1-3x" and depth_class(3) == ">=3x"
+
+
+def test_norm_stats_returns_depth_and_zero_fraction():
+    ses = [SeqEntry(f"g{i}_scg", np.array([0.0, 2.0, 2.0, 2.0]), np.zeros(4), [], []) for i in range(3)]
+    factor, n_scg, zero_frac = NormFactor.computeNormStats(ses, 0, 0)
+    assert factor == 2 and n_scg == 3 and zero_frac == 0.25
+
+
+def test_covstats_bootstrap_interval(tmp_path):
+    from so2covstats import compute_stats
+    rng = np.random.default_rng(0)
+    lines = []
+    for i in range(5):
+        lines.append(f"g{i}_scg\tcov\t" + " ".join(str(v) for v in rng.poisson(1.0, 2000)))
+        lines.append(f"g{i}_scg\tambcov\t" + " ".join(["0"] * 2000))
+    for name, n in (("te", 3000), ("short", 300)):
+        lines.append(f"{name}\tcov\t" + " ".join(str(v) for v in rng.poisson(4.0, n)))
+        lines.append(f"{name}\tambcov\t" + " ".join(["0"] * n))
+    p = tmp_path / "x.so"
+    p.write_text("\n".join(lines) + "\n")
+    st = compute_stats(p, "s", 250, bootstrap=200).set_index("seqid")
+    assert st.loc["te", "cn_lo"] < st.loc["te", "median_cov"] < st.loc["te", "cn_hi"]
+    assert 3 < st.loc["te", "cn_lo"] and st.loc["te", "cn_hi"] < 5.5
+    assert np.isnan(st.loc["short", "cn_lo"])          # fewer than 3 windows
+    assert "cn_lo" not in compute_stats(p, "s", 250).columns  # off by default in the function

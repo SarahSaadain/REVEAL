@@ -21,7 +21,7 @@ import logging
 import sys
 from pathlib import Path
 
-from modules import SeqEntryReader, NormFactor, Writer
+from modules import SeqEntryReader, NormFactor, Writer, depth_class
 from version import __version__
 
 log = logging.getLogger(__name__)
@@ -61,6 +61,11 @@ def main():
         help="Output file in SO format; if omitted, output is written to stdout.",
     )
     parser.add_argument(
+        "--report", type=Path, metavar="FILE", default=None,
+        help="TSV with the raw SCG depth and its depth class, for REVEAL covstats --norm-report "
+             "(default: <outfile>.report.tsv; not written when output goes to stdout).",
+    )
+    parser.add_argument(
         "--log-level", dest="loglevel", default="INFO",
         choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
         help="Set the logging level (default: INFO).",
@@ -79,10 +84,21 @@ def main():
 
     writer = Writer(str(args.outfile) if args.outfile else None)
     try:
-        normfactor = NormFactor.getNormalizationFactor(str(args.seqentry), args.scgend, args.enddist, args.quantile, args.window)
+        normfactor, n_scg, zero_frac = NormFactor.getNormStats(str(args.seqentry), args.scgend, args.enddist, args.quantile, args.window)
     except Exception as e:
         log.error(str(e))
         sys.exit(1)
+
+    dclass = depth_class(normfactor)
+    msg = f"SCG depth {normfactor:.2f}x ({dclass}) from {n_scg} SCGs, {100 * zero_frac:.1f}% of SCG positions at zero depth"
+    if dclass == "<1x":
+        log.warning(msg + "; copy numbers are noisy per feature, see docs/validation.md")
+    else:
+        log.info(msg)
+    report = args.report or (Path(f"{args.outfile}.report.tsv") if args.outfile else None)
+    if report:
+        report.write_text("scg_depth\tn_scg\tscg_zero_frac\tdepth_class\n"
+                          f"{normfactor:.3f}\t{n_scg}\t{zero_frac:.4f}\t{dclass}\n")
 
     for se in SeqEntryReader(str(args.seqentry)):
         sen = se.normalize(normfactor)

@@ -10,6 +10,7 @@ Single file mode:
     REVEAL plot --file sample.plotable --outdir results/
     REVEAL plot --file sample.plotable --log
     REVEAL plot --file sample.plotable --ymax 500
+    REVEAL plot --file sample.plotable --stats sample.covstats.tsv
 
 Multi-file (merged/facet) mode — same seqid across individuals:
     REVEAL plot --files ind1/seq.plotable ind2/seq.plotable --outdir merged_results/
@@ -198,9 +199,11 @@ def multi_folder_mode(folders: list[Path], output: Path, extra_args: list[str] |
     log.info("Done.")
 
 
-def build_extra_args(log_value: str | None, ymax: float | None) -> list[str]:
+def build_extra_args(log_value: str | None, ymax: float | None, stats: list[Path] | None = None) -> list[str]:
     """Convert Python CLI args to R script flag strings."""
     extra: list[str] = []
+    if stats:
+        extra.append("--stats=" + ",".join(str(f) for f in stats))
     if log_value is not None:
         extra.append("--log" if log_value == "" else f"--log={log_value}")
     if ymax is not None:
@@ -297,9 +300,24 @@ def main():
         help="Maximum value for the y-axis. If omitted, the axis scales dynamically.",
     )
 
+    parser.add_argument(
+        "--stats",
+        nargs="+",
+        type=Path,
+        metavar="FILE",
+        default=None,
+        help=(
+            "REVEAL covstats tables. Draws each copy number with its 95 %% interval (cn_lo-cn_hi) "
+            "and labels the sample's SCG depth (needs covstats --norm-report)."
+        ),
+    )
+
     args = parser.parse_args()
 
-    extra_args = build_extra_args(args.log, args.ymax)
+    for f in args.stats or []:
+        if not f.is_file():
+            parser.error(f"File not found: {f}")
+    extra_args = build_extra_args(args.log, args.ymax, args.stats)
 
     # Validate
     if args.files is not None and args.outdir is None:

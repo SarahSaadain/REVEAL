@@ -7,6 +7,7 @@ log_scale=FALSE
 log_auto_threshold=NULL
 y_max_override=NULL
 bin_size=1L
+stats_files=NULL
 
 if(!debug)
 {
@@ -21,6 +22,13 @@ if(!debug)
     args     <- args[!grepl("^--ymax=", args)]
     if (length(ymax_arg) > 0) {
       y_max_override <- as.numeric(sub("^--ymax=", "", ymax_arg[1]))
+    }
+
+    # detect --stats=FILE[,FILE...] (REVEAL covstats tables: copy number, interval, SCG depth)
+    stats_arg <- args[grepl("^--stats=", args)]
+    args      <- args[!grepl("^--stats=", args)]
+    if (length(stats_arg) > 0) {
+      stats_files <- strsplit(sub("^--stats=", "", stats_arg[1]), ",")[[1]]
     }
 
     # detect --bin=N (bin coverage into N-position windows to speed up plotting of long sequences)
@@ -210,6 +218,30 @@ if (log_scale) {
     plo <- plo + coord_cartesian(ylim = c(0, y_max_override))
   }
 
+}
+
+# copy number, its 95 % interval and the sample's SCG depth from covstats
+if (!is.null(stats_files)) {
+  st <- map_dfr(stats_files, \(f) read_tsv(f, col_types = cols(.default = col_character()))) |>
+    semi_join(distinct(cov, seqid, sampleid), by = c("seqid", "sampleid"))
+  for (col in c("median_cov", "cn_lo", "cn_hi", "scg_depth", "depth_class")) {
+    if (!col %in% names(st)) st[[col]] <- NA
+  }
+  tr <- if (log_scale) \(v) log10(v + 1) else identity
+  st <- st |>
+    mutate(across(c(median_cov, cn_lo, cn_hi, scg_depth), as.double),
+           low = depth_class %in% "<1x",
+           label = paste0("CN ", signif(median_cov, 3),
+                          ifelse(is.na(cn_lo), "", paste0(" [", signif(cn_lo, 3), "-", signif(cn_hi, 3), "]")),
+                          ifelse(is.na(scg_depth), "", paste0("   SCG ", signif(scg_depth, 2), "x")),
+                          ifelse(low, " (<1x: noisy)", "")))
+  plo <- plo +
+    geom_rect(data = filter(st, !is.na(cn_lo)),
+              aes(xmin = -Inf, xmax = Inf, ymin = tr(cn_lo), ymax = tr(cn_hi)),
+              fill = "steelblue", alpha = 0.2, inherit.aes = FALSE) +
+    geom_hline(data = st, aes(yintercept = tr(median_cov)), colour = "steelblue4", linetype = "dashed") +
+    geom_text(data = st, aes(x = -Inf, y = Inf, label = label), hjust = -0.03, vjust = 1.4, size = 3,
+              colour = ifelse(st$low, "darkorange3", "grey20"))
 }
 
 # legend position and style; 
