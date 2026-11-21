@@ -220,6 +220,28 @@ def isssnp(refc,hash,cov,minc,minfreq):
 ####################################################################################
 
 
+def window_median(cov, window: int) -> float:
+    """
+    Median over consecutive windows of `window` positions of the mean depth per window.
+    At low depth per-position depths are small integers, so a plain median sticks to
+    an integer; window means are not, and their median still ignores repeats and
+    spikes that cover less than half of the windows.
+    window=0 gives the plain per-position median (old behaviour).
+    A last window shorter than window/2 is dropped; a sequence of at most one window
+    returns its plain mean.
+    """
+    cov = np.asarray(cov, dtype=float)
+    if window <= 0:
+        return float(np.median(cov))
+    if len(cov) <= window:
+        return float(cov.mean())
+    nfull = len(cov) // window
+    means = list(cov[:nfull * window].reshape(nfull, window).mean(axis=1))
+    if len(cov) - nfull * window >= window / 2:
+        means.append(cov[nfull * window:].mean())
+    return float(np.median(means))
+
+
 class NormFactor:
 
     def _getCovTriplet(cov:list,qlen:int):
@@ -261,7 +283,7 @@ class NormFactor:
 
 
     @classmethod
-    def getNormalizationFactor(cls, filename:str, scg_suffix:str, min_end_distance: int, quanitle:int):
+    def getNormalizationFactor(cls, filename:str, scg_suffix:str, min_end_distance: int, quanitle:int, window:int=0):
         # compute the normalization factor from a seq-entry file (seq overview file so-file)
         scgs=[]
         for se in SeqEntryReader(filename):
@@ -270,11 +292,11 @@ class NormFactor:
 
         if len(scgs)==0:
             raise Exception("Cannot normalize without single copy genes")
-        normfactor=NormFactor.computeNormFactorForSe(scgs,min_end_distance,quanitle)
+        normfactor=NormFactor.computeNormFactorForSe(scgs,min_end_distance,quanitle,window)
         return normfactor
 
     @classmethod
-    def computeNormFactorForSe(cls, seqEntries: list, minDistance:int,quantile:int):
+    def computeNormFactorForSe(cls, seqEntries: list, minDistance:int,quantile:int,window:int=0):
         assert quantile<50 and quantile>=0
         assert minDistance >=0
         per_scg_medians=[]
@@ -290,7 +312,7 @@ class NormFactor:
                 continue
             total_positions+=len(cov)
             zero_positions+=int(np.count_nonzero(np.asarray(cov)==0))
-            per_scg_medians.append(float(np.median(cov)))
+            per_scg_medians.append(window_median(cov, window))
 
         if len(per_scg_medians)==0:
             raise Exception("Unable to normalize; no valid coverage for a single copy gene")

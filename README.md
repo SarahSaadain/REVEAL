@@ -127,6 +127,7 @@ REVEAL normalize \
   --scg-end _scg \
   --end-distance 100 \
   --exclude-quantile 25 \
+  --window 250 \
   --outfile normalized.so
 ```
 
@@ -135,6 +136,7 @@ REVEAL normalize \
 - `--scg-end`: Suffix used to identify single-copy genes (default: `_scg`)
 - `--end-distance`: Number of bases to exclude from sequence ends during normalization (default: 100)
 - `--exclude-quantile`: Exclude this percentage of extreme coverage values from both ends of the distribution (default: 25)
+- `--window`: Window size in bp for the SCG window median (default: 250). `0` gives the plain median (old behaviour). See [Copy number and sequencing depth](#copy-number-and-sequencing-depth).
 - `--outfile`: Output file; if omitted, prints to stdout
 - `--log-level`: Logging verbosity (default: INFO)
 
@@ -258,6 +260,69 @@ Rscript src/visualize-plotable.R sequences.plotable output.png --log=1000
 
 ---
 
+## Copy number and sequencing depth
+
+Full validation with figures: [docs/validation.md](docs/validation.md).
+
+### How copy number is computed
+
+Copy number is feature depth divided by SCG depth.
+Both depths use the same statistic, the window median.
+The sequence is cut into consecutive windows of 250 bp.
+REVEAL takes the mean depth of each window.
+The window median is the median of these window means.
+A last window shorter than half the window size is dropped.
+A sequence shorter than one window uses its plain mean.
+For SCGs, `--end-distance` bp are removed at each end first.
+The SCG factor is the mean of the window medians over all SCGs.
+The feature value is `median_cov` from `REVEAL covstats`.
+Set the window size with `--window` in `REVEAL normalize` and `REVEAL covstats`.
+Use the same value in both.
+`--window 0` gives the plain median of per-position depths.
+This reproduces results of older REVEAL versions.
+
+Why windows?
+At low depth, per-position depths are small integers.
+A plain median then sticks to an integer, such as 2 or 3.
+This biases copy numbers, mostly upward.
+Window means are not stuck on integers.
+A plain mean is not used either.
+Repeats inside an SCG inflate a mean.
+Genes can also have uneven depth along their length.
+The window median stays robust as long as repeats or high-depth parts cover less than half of the windows.
+
+### Effect of sample depth
+
+The depth that matters is the mean SCG depth.
+This is the raw SCG depth of the sample, before normalization.
+We tested REVEAL on a *D. melanogaster* TE library (133 TEs) and on dog *AMY2B*.
+We compared subsamples of the reads with the full data.
+We also compared simulated reads with the copy number in the assembly.
+
+| SCG depth | Old median: worst shift vs full data | Window median (250 bp) |
+|---|---|---|
+| below 1x | up to +94 % (Dmel), +113 % (dog) | within 6 % (Dmel), 12 % (dog) |
+| 1-3x | -7 to +36 % | within 7 % (Dmel), 12 % (dog) |
+| 3x or more | -3 to +11 % | within 4 % (Dmel) |
+
+With the window median, at least 98 % of Dmel TEs are within 20 % of the full-data value at 3x or more.
+At 1-3x at least 89 % are, and below 1x at least 94 %.
+With the old median, below 3x only 2-9 % are.
+At normal depth, accuracy against the assembly copy number is unchanged.
+
+Recommendations:
+- Aim for at least 1x SCG depth.
+- Below 1x, estimates are usable but noisier per feature.
+- Samples with no SCG coverage are refused (normalization factor is zero).
+
+### Known limits
+
+- Short, damaged (ancient) reads underestimate TE copy number by about 12-15 % in *D. melanogaster*. Old, diverged copies attract few short reads.
+- Copies more than about 10 % diverged from the consensus are largely missed.
+- The window median fails if repeats cover more than half of an SCG. The old median failed in the same case.
+
+---
+
 ## File Formats
 
 ### Sequence Overview (SO) Format
@@ -375,7 +440,7 @@ Main conversion pipeline:
 
 ### `normalize-so.py`
 
-Normalizes coverage using the mean coverage of SCGs across the middle of each sequence (excluding ends and extreme quantiles).
+Normalizes coverage to SCG depth. The normalization factor is the mean of the per-SCG window medians, after excluding the sequence ends. See [Copy number and sequencing depth](#copy-number-and-sequencing-depth).
 
 ### `estimate-so.py`
 
@@ -423,7 +488,7 @@ pytest
 
 3. **Threshold tuning**: Adjust `--mc-snp`, `--mf-snp`, etc. based on coverage depth and expected variation rates.
 
-4. **Single-copy genes**: If normalizing, ensure your reference includes sequences with the `_scg` suffix (or your chosen `--scg-end`); coverage is normalized to the mean coverage of these sequences.
+4. **Single-copy genes**: If normalizing, ensure your reference includes sequences with the `_scg` suffix (or your chosen `--scg-end`); coverage is normalized to the mean of their window medians.
 
 5. **Large files**: SO format can be space-intensive. Consider gzip compression for archival:
    ```bash
@@ -456,7 +521,7 @@ pip install --upgrade pysam
 ```
 
 ### Normalization factor is zero
-This usually means no sequences with the `--scg-end` suffix were found, or their coverage is effectively zero. Verify that your reference FASTA includes properly named SCG sequences and that reads mapped to them.
+This usually means no sequences with the `--scg-end` suffix were found, or their coverage is effectively zero. Verify that your reference FASTA includes properly named SCG sequences and that reads mapped to them. REVEAL refuses to normalize such samples.
 
 ---
 

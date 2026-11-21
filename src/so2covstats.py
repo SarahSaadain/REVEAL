@@ -15,7 +15,7 @@ Output columns
 
   Coverage
   seq_len      number of positions in the sequence
-  median_cov   median coverage; copy-number proxy when SCG-normalised
+  median_cov   median of 250 bp window mean coverages (--window); copy-number proxy when SCG-normalised
   mean_cov     mean coverage; sensitive to spikes, compare against median_cov
   mad_cov      median absolute deviation of coverage (robust spread)
   cv_cov       MAD / median; scale-independent variation (NaN if median=0)
@@ -41,12 +41,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from modules import SeqEntryReader
+from modules import SeqEntryReader, window_median
 
 log = logging.getLogger(__name__)
 
 
-def compute_stats(filepath: Path, sample_id: str) -> pd.DataFrame:
+def compute_stats(filepath: Path, sample_id: str, window: int = 0) -> pd.DataFrame:
     """
     Stream through the .so file and compute per-sequence statistics in one pass.
     Never materialises per-position rows — memory is O(number of sequences).
@@ -54,7 +54,8 @@ def compute_stats(filepath: Path, sample_id: str) -> pd.DataFrame:
     Coverage metrics
     ----------------
     seq_len     : number of positions in the sequence
-    median_cov  : median coverage across all positions; used as copy number proxy
+    median_cov  : median over windows of `window` bp of the mean coverage per window
+                  (window=0: plain median of all positions); used as copy number proxy
                   when data is SCG-normalised (1 = single copy, 2 = duplicated, etc.)
     mean_cov    : mean coverage across all positions; pulled up by coverage spikes,
                   so mean_cov >> median_cov signals a few very deep regions
@@ -76,7 +77,7 @@ def compute_stats(filepath: Path, sample_id: str) -> pd.DataFrame:
         vals = np.asarray(se.cov, dtype=np.float32)
         seq_len = len(vals)
 
-        median_cov  = float(np.median(vals))
+        median_cov  = window_median(vals, window)
         mean_cov    = float(np.mean(vals))
         mad_cov     = float(np.median(np.abs(vals - median_cov)))
         cv_cov      = mad_cov / median_cov if median_cov > 0 else np.nan
@@ -134,6 +135,11 @@ def main():
         "--outfile", "-o", type=Path, metavar="FILE", default=None,
         help="Output TSV file (default: <sample_id>.stats.tsv).",
     )
+    parser.add_argument(
+        "--window", type=int, default=250, metavar="N",
+        help="Window size in bp for median_cov: median of the mean coverages of N bp windows. "
+             "0 uses the plain median of per-position coverage (old behaviour). (default: 250)",
+    )
 
     args = parser.parse_args()
 
@@ -143,7 +149,7 @@ def main():
     outfile = args.outfile if args.outfile else Path(f"{args.sample_id}.covstats.tsv")
 
     log.info("Parsing %s (sample_id=%s)", args.so.name, args.sample_id)
-    stats = compute_stats(args.so, args.sample_id)
+    stats = compute_stats(args.so, args.sample_id, args.window)
 
     if stats.empty:
         log.error("No coverage data found in %s. Exiting.", args.so)

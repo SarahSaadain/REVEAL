@@ -52,6 +52,11 @@ def main():
         help="Exclude the most extreme coverage quantiles when normalizing (default: 25).",
     )
     parser.add_argument(
+        "--window", type=int, default=250, metavar="N",
+        help="Window size in bp: each SCG factor is the median of the mean depths of N bp windows. "
+             "0 uses the plain median of per-position depths (old behaviour). (default: 250)",
+    )
+    parser.add_argument(
         "--outfile", "-o", type=Path, metavar="FILE", default=None,
         help="Output file in SO format; if omitted, output is written to stdout.",
     )
@@ -74,7 +79,7 @@ def main():
 
     writer = Writer(str(args.outfile) if args.outfile else None)
     try:
-        normfactor = NormFactor.getNormalizationFactor(str(args.seqentry), args.scgend, args.enddist, args.quantile)
+        normfactor = NormFactor.getNormalizationFactor(str(args.seqentry), args.scgend, args.enddist, args.quantile, args.window)
     except Exception as e:
         log.error(str(e))
         sys.exit(1)

@@ -16,6 +16,7 @@ from modules import (
     isssnp,
     load_bed,
     load_fasta,
+    window_median,
 )
 
 
@@ -72,6 +73,29 @@ def test_computeNormalization_end_distance_trims_before_median():
 
     nf_trimmed = NormFactor.computeNormFactorForSe([se], 2, 0)
     assert nf_trimmed == 1.0  # after trimming 2 positions off each end: [1,1,1,1]
+
+
+def test_window_median_low_depth_not_stuck_on_integers():
+    # Poisson depth with mean 2.5: per-position depths are small integers, so the
+    # plain median is stuck at 2 (-20 %); the median of 250 bp window means is not.
+    cov = np.random.default_rng(1).poisson(2.5, 5000)
+    assert np.median(cov) == 2
+    assert window_median(cov, 0) == np.median(cov)  # --window 0 = old median
+    assert abs(window_median(cov, 250) - 2.5) < 0.1
+
+    ses = [SeqEntry("a_scg", list(cov), [], [], []), SeqEntry("b_scg", list(cov), [], [], [])]
+    assert NormFactor.computeNormFactorForSe(ses, 100, 0, 0) == 2
+    assert abs(NormFactor.computeNormFactorForSe(ses, 100, 0, 250) - 2.5) < 0.1
+
+
+def test_window_median_edges():
+    assert window_median([0, 1, 1, 4], 250) == 1.5  # shorter than one window: plain mean
+    # window means 1 and 6.5; the last window [1] is shorter than half a window and dropped
+    assert window_median([0, 0, 2, 2, 4, 4, 9, 9, 1], 4) == 3.75
+    # last window [1, 1] is half a window and kept: median of [1, 6.5, 1]
+    assert window_median([0, 0, 2, 2, 4, 4, 9, 9, 1, 1], 4) == 1.0
+    # repeat covering less than half of the windows does not shift the result
+    assert window_median([1] * 750 + [50] * 250, 250) == 1.0
 
 
 def test_covstat():
@@ -613,3 +637,14 @@ def test_add_flags_gainloss():
     assert by_seq.loc["absent", "flag"] == "CN_GAINLOSS"
     assert by_seq.loc["present_both", "flag"] == ""     # cn_min > 0, no gain/loss from zero
     assert by_seq.loc["low_gain", "flag"] == ""         # cn_max below --cn-gainloss
+
+
+def test_covstats_median_cov_uses_window(tmp_path):
+    from so2covstats import compute_stats
+
+    cov = np.random.default_rng(1).poisson(2.5, 5000).astype(float)
+    p = tmp_path / "in.so"
+    p.write_text(str(SeqEntry("te1", cov, cov, [], [])) + "\n")
+
+    assert compute_stats(p, "s", 0).loc[0, "median_cov"] == 2.0  # old median
+    assert abs(compute_stats(p, "s", 250).loc[0, "median_cov"] - 2.5) < 0.1
