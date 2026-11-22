@@ -379,6 +379,12 @@ It covers noise, not the downward error of the SCG factor.
 It holds at 1x or more (96-100 %).
 Below 1x it is too narrow, because the estimates are biased there.
 
+**Rejecting low-depth samples.**
+Below about 0.5x the SCG factor is too unreliable for copy numbers.
+`REVEAL normalize` therefore rejects a sample whose raw SCG depth is below `--min-depth` (default 0.5).
+It exits with status 1 and writes no normalized output.
+Set `--min-depth 0` to keep such samples anyway.
+
 **The coverage guard with the window median.**
 The guard stops only when the SCG factor is 0.
 With the old plain median, it refused 29 of 91 SCG-only thinned runs.

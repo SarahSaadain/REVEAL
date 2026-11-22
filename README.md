@@ -137,6 +137,7 @@ REVEAL normalize \
 - `--end-distance`: Number of bases to exclude from sequence ends during normalization (default: 100)
 - `--exclude-quantile`: Exclude this percentage of extreme coverage values from both ends of the distribution (default: 25)
 - `--window`: Window size in bp for the SCG window median (default: 250). `0` gives the plain median (old behaviour). See [Copy number and sequencing depth](#copy-number-and-sequencing-depth).
+- `--min-depth`: Reject samples whose raw SCG depth is below this value (default: 0.5). The command exits with status 1 and writes no normalized output; the report is still written. `0` disables the filter. See [validation](docs/validation.md#5-thinning-tests-source-of-the-low-depth-bias-and-the-95--interval)
 - `--outfile`: Output file; if omitted, prints to stdout
 - `--log-level`: Logging verbosity (default: INFO)
 

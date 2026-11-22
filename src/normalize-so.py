@@ -57,6 +57,11 @@ def main():
              "0 uses the plain median of per-position depths (old behaviour). (default: 250)",
     )
     parser.add_argument(
+        "--min-depth", type=float, default=0.5, metavar="X", dest="mindepth",
+        help="Reject the sample (exit 1, no normalized output) if its raw SCG depth is below X. "
+             "0 disables the filter. (default: 0.5)",
+    )
+    parser.add_argument(
         "--outfile", "-o", type=Path, metavar="FILE", default=None,
         help="Output file in SO format; if omitted, output is written to stdout.",
     )
@@ -82,7 +87,6 @@ def main():
     if not args.seqentry.is_file():
         parser.error(f"File not found: {args.seqentry}")
 
-    writer = Writer(str(args.outfile) if args.outfile else None)
     try:
         normfactor, n_scg, zero_frac = NormFactor.getNormStats(str(args.seqentry), args.scgend, args.enddist, args.quantile, args.window)
     except Exception as e:
@@ -100,6 +104,12 @@ def main():
         report.write_text("scg_depth\tn_scg\tscg_zero_frac\tdepth_class\n"
                           f"{normfactor:.3f}\t{n_scg}\t{zero_frac:.4f}\t{dclass}\n")
 
+    if normfactor < args.mindepth:
+        log.error(f"Sample rejected: SCG depth {normfactor:.2f}x is below --min-depth {args.mindepth}x; "
+                  "copy numbers are not reliable (see docs/validation.md). Use --min-depth 0 to keep it.")
+        sys.exit(1)
+
+    writer = Writer(str(args.outfile) if args.outfile else None)
     for se in SeqEntryReader(str(args.seqentry)):
         sen = se.normalize(normfactor)
         writer.write(str(sen))
