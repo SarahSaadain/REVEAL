@@ -345,6 +345,144 @@ def depth_class(scg_depth: float) -> str:
     return "<1x"
 
 
+class GCModel:
+    """
+    GC bias of fragment coverage in one sample, learnt from the reads on the single-copy
+    genes (Benjamini & Speed 2012, Nucleic Acids Res 40:e72).
+
+    observed[b]: SCG fragments whose reference GC falls in bin b.
+    expected[b]: for the same fragment lengths, the share of SCG start positions whose
+                 fragment falls in bin b, scaled to the observed fragment count.
+    factor = observed / expected. A read weighs 1/factor of its fragment's GC, so the
+    SCG reads keep their total; a bin with expected < min_expected takes the factor of
+    the nearest supported bin. Weights are capped at max_weight so a few rare reads
+    cannot carry a feature. GC is counted over A/C/G/T only; fragments with more than
+    10 % other bases (masked N) are left out of the model and get weight 1.
+    Multi-copy stretches inside SCGs would swamp the counts (in dog, two SCGs carry 90 %
+    of the SCG reads in a few kb), so positions deeper than spike * median SCG depth + 5
+    are masked: fragments touching them are not observed and their starts not expected.
+    """
+
+    def __init__(self, bin_width: float = 0.02, min_expected: float = 10.0, max_weight: float = 5.0,
+                 spike: float = 3.0):
+        self.bw = bin_width
+        self.nbins = int(round(1.0 / bin_width))
+        self.min_expected = min_expected
+        self.max_weight = max_weight
+        self.spike = spike
+        self.observed = self.expected = self.factor = self.supported = None
+        self.n_masked_fragments = 0
+
+    @staticmethod
+    def prefix(seq: str):
+        """Cumulative G+C and A+C+G+T counts, so the GC of any span is two lookups."""
+        s = np.frombuffer(seq.upper().encode(), dtype=np.uint8)
+        gc = np.isin(s, (71, 67))
+        acgt = gc | np.isin(s, (65, 84))
+        return (np.concatenate(([0], np.cumsum(gc))), np.concatenate(([0], np.cumsum(acgt))))
+
+    @staticmethod
+    def span_gc(pre, start: int, end: int):
+        g, a = pre
+        end = min(end, len(a) - 1)
+        if end <= start:
+            return None
+        n = a[end] - a[start]
+        if n < 0.9 * (end - start):
+            return None
+        return float(g[end] - g[start]) / float(n)
+
+    def _bin(self, gc):
+        return np.minimum((np.asarray(gc) / self.bw).astype(int), self.nbins - 1)
+
+    def fit(self, prefixes: dict, fragments):
+        """prefixes: seqname -> prefix(); fragments: iterable of (seqname, start, end) on the SCGs."""
+        fragments = [f for f in fragments if f[0] in prefixes]
+        # depth per SCG from the fragments, then mask spikes (multi-copy stretches)
+        depth = {k: np.zeros(len(a)) for k, (g, a) in prefixes.items()}  # len(seq)+1, last slot spare
+        for name, st, en in fragments:
+            n = len(depth[name]) - 1
+            depth[name][max(st, 0)] += 1
+            depth[name][min(en, n)] -= 1
+        meds = [np.median(np.cumsum(d)[:-1]) for d in depth.values() if len(d) > 1]
+        thr = self.spike * float(np.median(meds)) + 5.0
+        maskpre = {k: np.concatenate(([0], np.cumsum(np.cumsum(d)[:-1] > thr))) for k, d in depth.items()}
+
+        obs = np.zeros(self.nbins)
+        lengths = defaultdict(int)
+        self.n_masked_fragments = 0
+        for name, st, en in fragments:
+            mp = maskpre[name]
+            if mp[min(en, len(mp) - 1)] - mp[max(st, 0)] > 0:
+                self.n_masked_fragments += 1
+                continue
+            gc = self.span_gc(prefixes[name], st, en)
+            if gc is None:
+                continue
+            obs[self._bin(gc)] += 1
+            lengths[en - st] += 1
+        if obs.sum() == 0:
+            raise Exception("GC model: no usable reads on the single-copy genes")
+        exp = np.zeros(self.nbins)
+        for L, n in lengths.items():
+            hist = np.zeros(self.nbins)
+            for k, (g, a) in prefixes.items():
+                if len(a) - 1 < L:
+                    continue
+                gc_n = g[L:] - g[:-L]
+                ac_n = a[L:] - a[:-L]
+                mp = maskpre[k]
+                ok = (ac_n >= 0.9 * L) & ((mp[L:] - mp[:-L]) == 0)
+                if ok.any():
+                    hist += np.bincount(self._bin(gc_n[ok] / ac_n[ok]), minlength=self.nbins)
+            if hist.sum() > 0:
+                exp += n * hist / hist.sum()
+        self.observed, self.expected = obs, exp
+        sup = exp >= self.min_expected
+        if not sup.any():
+            raise Exception("GC model: no GC bin has enough expected reads; too few SCG reads")
+        idx = np.flatnonzero(sup)
+        near = idx[np.abs(np.arange(self.nbins)[:, None] - idx[None, :]).argmin(axis=1)]
+        f = np.where(exp > 0, obs / np.where(exp > 0, exp, 1), 0.0)
+        self.factor = f[near]
+        self.supported = sup
+        return self
+
+    def weight(self, gc) -> float:
+        if gc is None:
+            return 1.0
+        f = self.factor[self._bin(gc)]
+        return self.max_weight if f <= 1.0 / self.max_weight else 1.0 / f
+
+    def summary(self) -> str:
+        idx = np.flatnonzero(self.supported)
+        lo, hi = idx[0] * self.bw, (idx[-1] + 1) * self.bw
+        fs = self.factor[self.supported]
+        return (f"GC model from {int(self.observed.sum())} SCG fragments ({self.n_masked_fragments} in "
+                f"multi-copy stretches left out): supported GC {lo:.2f}-{hi:.2f}, "
+                f"factor {fs.min():.2f}-{fs.max():.2f}")
+
+    def to_tsv(self) -> str:
+        rows = ["gc_bin_start\tobserved\texpected\tfactor\tweight\tsupported"]
+        for b in range(self.nbins):
+            f = self.factor[b]
+            w = self.max_weight if f <= 1.0 / self.max_weight else 1.0 / f
+            rows.append(f"{b * self.bw:.2f}\t{int(self.observed[b])}\t{self.expected[b]:.2f}\t{f:.4f}\t{w:.4f}\t{int(self.supported[b])}")
+        return "\n".join(rows) + "\n"
+
+
+def fragment_span(read):
+    """(start, end, counts_for_model) of the DNA fragment a read comes from, 0-based half-open.
+    Merged or single reads: the aligned span. Proper pairs: the template span, counted once (by the
+    leftmost mate) so a fragment is not counted twice in the GC model."""
+    if read.is_paired and read.is_proper_pair and read.template_length != 0:
+        tl = read.template_length
+        if tl > 0:
+            return read.reference_start, read.reference_start + tl, True
+        return read.next_reference_start, read.next_reference_start - tl, False
+    return read.reference_start, read.reference_end, True
+
+
 def window_means(cov, window: int):
     # the window means behind window_median (same edge rules); None if window <= 0
     cov = np.asarray(cov, dtype=float)
@@ -520,6 +658,7 @@ class SeqBuilder:
         self.snpar=[{'A':0,'T':0,'C':0,'G':0} for i in list(seq)]
         self.covar=[0 for i in list(seq)]
         self.ambcovar=[0 for i in list(seq)]
+        self.rawcovar=[0 for i in list(seq)]  # unweighted; SNP/indel frequencies use it, they are allele counts
         self.inscol=[]
         self.delcol=[]
         self.minmapq=minmapq
@@ -539,7 +678,7 @@ class SeqBuilder:
             i += 1
         return ops
     
-    def __add_coverage(self,refpos: int,ops,mapq:int):
+    def __add_coverage(self,refpos: int,ops,mapq:int,weight:float=1.0):
         rpos=refpos # 0-based everything
         qpos=0
         ### ref     ATTTAAACCCC---AAAA
@@ -564,9 +703,10 @@ class SeqBuilder:
                     p=rpos+i
                     if p>=self.seqlen:
                         break
-                    self.covar[p]+=1
+                    self.covar[p]+=weight
+                    self.rawcovar[p]+=1
                     if mapq<self.minmapq:
-                        self.ambcovar[p]+=1
+                        self.ambcovar[p]+=weight
                 rpos += length
                 qpos += length
 
@@ -614,10 +754,11 @@ class SeqBuilder:
             # Ignore N (skipped reference), P (padding) if present
 
     
-    def add_read(self,refpos:int,cigar:str,mapq:int,seq:str):
+    def add_read(self,refpos:int,cigar:str,mapq:int,seq:str,weight:float=1.0):
+        # weight: GC-correction weight of the read (GCModel.weight); 1.0 means uncorrected
 
         ops=self.__parse_cigar(cigar)
-        self.__add_coverage(refpos,ops,mapq) # increase coverage; only cigar and mapquality considered
+        self.__add_coverage(refpos,ops,mapq,weight) # increase coverage; only cigar and mapquality considered
         self.__add_indels(refpos,ops)        # add indels; only cigar considered; mapq ignored
         self.__add_snps(refpos,ops,seq)      # add snps; only cigar considered; mapq ignored
     
@@ -625,7 +766,7 @@ class SeqBuilder:
         snplist=[]
         for i,snp in enumerate(self.snpar):
             refc=self.seq[i]
-            cov=self.covar[i]
+            cov=self.rawcovar[i]
             if isssnp(refc,snp,cov,mcsnp,mfsnp):
                 snpentry=SNP(self.seqname,i,refc,snp['A'],snp['T'],snp['C'],snp['G']) # 0-based snp position
                 snplist.append(snpentry)
@@ -637,7 +778,7 @@ class SeqBuilder:
             tmp[ins]+=1
         for ins,count in tmp.items():
             pos=ins[0] # -1 # position in ins is 0-based everything
-            cov=self.covar[max(pos-1,0)]  # pos==0: no base before insertion, use covar[0]
+            cov=self.rawcovar[max(pos-1,0)]  # pos==0: no base before insertion, use covar[0]
             if cov == 0:
                 continue
             insfreq=float(count)/float(cov)
@@ -651,7 +792,7 @@ class SeqBuilder:
             tmp[de]+=1
         for de,count in tmp.items():
             pos=de[0] # -1 # 0-based everything
-            cov=self.covar[max(pos-1,0)]  # pos==0: no base before deletion, use covar[0]
+            cov=self.rawcovar[max(pos-1,0)]  # pos==0: no base before deletion, use covar[0]
             if cov == 0:
                 continue        
             defreq=float(count)/float(cov)

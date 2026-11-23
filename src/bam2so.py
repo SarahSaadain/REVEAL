@@ -11,6 +11,7 @@ Usage
 -----
     REVEAL bam2so --infile reads.bam --fasta genome.fa --outfile output.so
     REVEAL bam2so --infile reads.bam --fasta genome.fa --mc-snp 10 --mf-snp 0.05
+    REVEAL bam2so --infile reads.bam --fasta library.fa --gc-correct --outfile output.so
 
 Authors
 -------
@@ -24,7 +25,7 @@ from pathlib import Path
 
 import pysam
 
-from modules import SeqBuilder, Writer, load_fasta
+from modules import GCModel, SeqBuilder, Writer, fragment_span, load_fasta
 from version import __version__
 
 log = logging.getLogger(__name__)
@@ -67,6 +68,23 @@ def main():
         help="Minimum frequency of indels (default: 0.01).",
     )
     parser.add_argument(
+        "--gc-correct", action="store_true", dest="gccorrect",
+        help="Weight each read by the inverse of its sample's GC bias, learnt from the reads on the "
+             "single-copy genes (see GCModel). Coverage becomes fractional; SNP and indel counts stay unweighted.",
+    )
+    parser.add_argument(
+        "--scg-end", type=str, default="_scg", metavar="STR", dest="scgend",
+        help="Suffix that identifies single-copy-gene entries, for --gc-correct (default: _scg).",
+    )
+    parser.add_argument(
+        "--gc-max-weight", type=float, default=5.0, metavar="W", dest="gcmaxweight",
+        help="Upper limit of a read's GC weight (default: 5).",
+    )
+    parser.add_argument(
+        "--gc-model", type=Path, metavar="FILE", default=None, dest="gcmodel",
+        help="TSV of the fitted GC model (default: <outfile>.gcmodel.tsv; not written when output goes to stdout).",
+    )
+    parser.add_argument(
         "--outfile", "-o", type=Path, metavar="FILE", default=None,
         help="Output file in SO format; if omitted, output is written to stdout.",
     )
@@ -98,6 +116,34 @@ def main():
     mode = 'rb' if str(args.infile).lower().endswith('.bam') else 'r'
     log.info("Processing file: %s with mode: %s", args.infile, mode)
 
+    def usable(read):
+        return not (read.is_unmapped or read.is_secondary or read.is_supplementary
+                    or read.cigarstring is None or read.cigarstring == '*')
+
+    model = None
+    if args.gccorrect:
+        scg_names = [n for n in reference_dict if n.endswith(args.scgend)]
+        if not scg_names:
+            parser.error(f"--gc-correct: no reference sequence ends with {args.scgend}")
+        scg_pre = {n: GCModel.prefix(reference_dict[n]) for n in scg_names}
+        with pysam.AlignmentFile(str(args.infile), mode) as fh:
+            frags = []
+            for read in fh:
+                if usable(read) and read.reference_name in scg_pre and read.mapping_quality >= args.mapqth:
+                    st, en, count = fragment_span(read)
+                    if count:
+                        frags.append((read.reference_name, st, en))
+        try:
+            model = GCModel(max_weight=args.gcmaxweight).fit(scg_pre, frags)
+        except Exception as e:
+            log.error(str(e))
+            raise SystemExit(1)
+        log.info(model.summary())
+        gc_out = args.gcmodel or (Path(f"{args.outfile}.gcmodel.tsv") if args.outfile else None)
+        if gc_out:
+            gc_out.write_text(model.to_tsv())
+
+    pre_name, pre = None, None  # prefix of the current reference only; reads come sorted by reference
     samfile = pysam.AlignmentFile(str(args.infile), mode)
 
     for read in samfile:
@@ -131,7 +177,13 @@ def main():
             seen_sequences.add(builder.seqname)
             builder = SeqBuilder(reference_dict[ref_name], ref_name, args.mapqth)
 
-        builder.add_read(pos, cigar, mapq, read_sequence)
+        weight = 1.0
+        if model is not None:
+            if ref_name != pre_name:
+                pre_name, pre = ref_name, GCModel.prefix(reference_dict[ref_name])
+            st, en, _ = fragment_span(read)
+            weight = model.weight(GCModel.span_gc(pre, st, en))
+        builder.add_read(pos, cigar, mapq, read_sequence, weight)
 
     samfile.close()
 
