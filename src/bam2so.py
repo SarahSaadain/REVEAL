@@ -21,6 +21,7 @@ Authors
 
 import argparse
 import logging
+from collections import defaultdict
 from pathlib import Path
 
 import pysam
@@ -138,11 +139,14 @@ def main():
         except Exception as e:
             log.error(str(e))
             raise SystemExit(1)
-        log.info(model.summary())
+        (log.warning if model.skipped else log.info)(model.summary())
         gc_out = args.gcmodel or (Path(f"{args.outfile}.gcmodel.tsv") if args.outfile else None)
         if gc_out:
             gc_out.write_text(model.to_tsv())
+        if model.skipped:
+            model = None  # too few SCG reads: run uncorrected
 
+    gcreads = defaultdict(lambda: [0, 0.0, 0])  # seqname -> reads, summed weight, reads outside SCG GC support
     pre_name, pre = None, None  # prefix of the current reference only; reads come sorted by reference
     samfile = pysam.AlignmentFile(str(args.infile), mode)
 
@@ -182,7 +186,10 @@ def main():
             if ref_name != pre_name:
                 pre_name, pre = ref_name, GCModel.prefix(reference_dict[ref_name])
             st, en, _ = fragment_span(read)
-            weight = model.weight(GCModel.span_gc(pre, st, en))
+            gcv = GCModel.span_gc(pre, st, en)
+            weight = model.weight(gcv)
+            r = gcreads[ref_name]
+            r[0] += 1; r[1] += weight; r[2] += 0 if model.in_support(gcv) else 1
         builder.add_read(pos, cigar, mapq, read_sequence, weight)
 
     samfile.close()
@@ -197,6 +204,14 @@ def main():
             empty_builder = SeqBuilder(ref_sequence, ref_name, args.mapqth)
             empty_entry = empty_builder.toSeqEntry(args.mcsnp, args.mfsnp, args.mcindel, args.mfindel)
             writer.write(str(empty_entry))
+
+    # per sequence: how much of its coverage rests on GC where the SCGs give no support
+    if model is not None and args.outfile:
+        rows = ["seqid\treads\tmean_weight\tfrac_outside_scg_gc"]
+        for name in reference_dict:
+            n, w, out = gcreads.get(name, (0, 0.0, 0))
+            rows.append(f"{name}\t{n}\t{w / n if n else 1.0:.4f}\t{out / n if n else 0.0:.4f}")
+        Path(f"{args.outfile}.gcreads.tsv").write_text("\n".join(rows) + "\n")
 
 
 if __name__ == "__main__":

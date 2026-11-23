@@ -353,9 +353,16 @@ class GCModel:
     observed[b]: SCG fragments whose reference GC falls in bin b.
     expected[b]: for the same fragment lengths, the share of SCG start positions whose
                  fragment falls in bin b, scaled to the observed fragment count.
-    factor = observed / expected. A read weighs 1/factor of its fragment's GC, so the
-    SCG reads keep their total; a bin with expected < min_expected takes the factor of
-    the nearest supported bin. Weights are capped at max_weight so a few rare reads
+    Both are smoothed over GC with the same Gaussian kernel (SD `bandwidth`) and
+    factor = smoothed observed / smoothed expected, so neighbouring bins share data and
+    sparse bins cannot swing the curve. A read weighs 1/factor of its fragment's GC, so
+    the SCG reads keep their total. A bin is supported when its smoothed expected count
+    is >= min_expected. Outside that range the SCGs say nothing about the bias, so reads
+    there are not corrected (weight 1) and are counted as outside support (bam2so's
+    .gcreads.tsv); extrapolating the edge of the curve was wrong on unbiased human reads,
+    whose AT-rich AMY genes lie below the GC range of the GC-rich BUSCO SCGs. With fewer than
+    min_fragments usable SCG fragments the model is skipped (every weight 1), because a
+    curve from so few reads adds more noise than it removes. Weights are capped at max_weight so a few rare reads
     cannot carry a feature. GC is counted over A/C/G/T only; fragments with more than
     10 % other bases (masked N) are left out of the model and get weight 1.
     Multi-copy stretches inside SCGs would swamp the counts (in dog, two SCGs carry 90 %
@@ -363,9 +370,12 @@ class GCModel:
     are masked: fragments touching them are not observed and their starts not expected.
     """
 
-    def __init__(self, bin_width: float = 0.02, min_expected: float = 10.0, max_weight: float = 5.0,
-                 spike: float = 3.0):
+    def __init__(self, bin_width: float = 0.02, min_expected: float = 100.0, max_weight: float = 5.0,
+                 spike: float = 3.0, bandwidth: float = 0.03, min_fragments: int = 5000):
         self.bw = bin_width
+        self.bandwidth = bandwidth
+        self.min_fragments = min_fragments
+        self.skipped = False
         self.nbins = int(round(1.0 / bin_width))
         self.min_expected = min_expected
         self.max_weight = max_weight
@@ -423,6 +433,8 @@ class GCModel:
             lengths[en - st] += 1
         if obs.sum() == 0:
             raise Exception("GC model: no usable reads on the single-copy genes")
+        if obs.sum() < self.min_fragments:
+            self.skipped = True
         exp = np.zeros(self.nbins)
         for L, n in lengths.items():
             hist = np.zeros(self.nbins)
@@ -438,27 +450,42 @@ class GCModel:
             if hist.sum() > 0:
                 exp += n * hist / hist.sum()
         self.observed, self.expected = obs, exp
-        sup = exp >= self.min_expected
-        if not sup.any():
-            raise Exception("GC model: no GC bin has enough expected reads; too few SCG reads")
+        c = (np.arange(self.nbins) + 0.5) * self.bw
+        K = np.exp(-0.5 * ((c[:, None] - c[None, :]) / self.bandwidth) ** 2)
+        so, se = K @ obs, K @ exp
+        sup = se >= self.min_expected
+        if not sup.any() or self.skipped:
+            self.skipped = True
+            self.factor, self.supported = np.ones(self.nbins), np.zeros(self.nbins, dtype=bool)
+            return self
         idx = np.flatnonzero(sup)
         near = idx[np.abs(np.arange(self.nbins)[:, None] - idx[None, :]).argmin(axis=1)]
-        f = np.where(exp > 0, obs / np.where(exp > 0, exp, 1), 0.0)
+        f = np.where(se > 0, so / np.where(se > 0, se, 1), 0.0)
         self.factor = f[near]
         self.supported = sup
         return self
 
+    def in_support(self, gc) -> bool:
+        return gc is not None and bool(self.supported[self._bin(gc)])
+
     def weight(self, gc) -> float:
         if gc is None:
             return 1.0
-        f = self.factor[self._bin(gc)]
+        b = self._bin(gc)
+        if not self.supported[b]:
+            return 1.0
+        f = self.factor[b]
         return self.max_weight if f <= 1.0 / self.max_weight else 1.0 / f
 
     def summary(self) -> str:
+        n = int(self.observed.sum())
+        if self.skipped:
+            return (f"GC model skipped: {n} usable SCG fragments, fewer than {self.min_fragments}; "
+                    "reads are not GC-corrected")
         idx = np.flatnonzero(self.supported)
         lo, hi = idx[0] * self.bw, (idx[-1] + 1) * self.bw
         fs = self.factor[self.supported]
-        return (f"GC model from {int(self.observed.sum())} SCG fragments ({self.n_masked_fragments} in "
+        return (f"GC model from {n} SCG fragments ({self.n_masked_fragments} in "
                 f"multi-copy stretches left out): supported GC {lo:.2f}-{hi:.2f}, "
                 f"factor {fs.min():.2f}-{fs.max():.2f}")
 
@@ -466,7 +493,7 @@ class GCModel:
         rows = ["gc_bin_start\tobserved\texpected\tfactor\tweight\tsupported"]
         for b in range(self.nbins):
             f = self.factor[b]
-            w = self.max_weight if f <= 1.0 / self.max_weight else 1.0 / f
+            w = 1.0 if not self.supported[b] else (self.max_weight if f <= 1.0 / self.max_weight else 1.0 / f)
             rows.append(f"{b * self.bw:.2f}\t{int(self.observed[b])}\t{self.expected[b]:.2f}\t{f:.4f}\t{w:.4f}\t{int(self.supported[b])}")
         return "\n".join(rows) + "\n"
 

@@ -745,13 +745,13 @@ def test_gcmodel_no_bias_gives_weights_near_one():
     assert all(abs(x - 1) < 0.15 for x in w), w
 
 
-def test_gcmodel_unsupported_bins_use_nearest_and_weights_are_capped():
+def test_gcmodel_unsupported_bins_get_weight_one_and_weights_are_capped():
     rng = np.random.default_rng(5)
     seqs = {"gene_scg": _mosaic(rng, np.linspace(0.40, 0.60, 100))}
     frags, pres = _simulate(rng, seqs, lambda gc: 0.02 if gc < 0.45 else 1.0, 20000)
     model = GCModel(max_weight=5.0).fit(pres, frags)
     assert not model.supported[int(0.10 / 0.02)]
-    assert model.weight(0.10) == model.weight(model.bw * np.flatnonzero(model.supported)[0])
+    assert model.weight(0.10) == 1.0  # no SCG support: not corrected
     assert max(model.weight(g) for g in np.arange(0, 1, 0.02)) <= 5.0
 
 
@@ -761,6 +761,7 @@ def test_gcmodel_masked_span_gets_weight_one():
     assert GCModel.span_gc(pre, 0, 40) == 0.5
     m = GCModel()
     m.factor = np.full(m.nbins, 0.5)
+    m.supported = np.ones(m.nbins, dtype=bool)
     assert m.weight(None) == 1.0 and m.weight(0.5) == 2.0
 
 
@@ -805,3 +806,26 @@ def test_gcmodel_ignores_multicopy_stretch_in_an_scg():
     assert model.n_masked_fragments > 5000
     w = [model.weight(g) for g in (0.35, 0.45, 0.50, 0.55, 0.62)]
     assert all(abs(x - 1) < 0.2 for x in w), w
+
+
+def test_gcmodel_skips_when_too_few_scg_reads():
+    rng = np.random.default_rng(13)
+    seqs = {"gene_scg": _mosaic(rng, np.linspace(0.30, 0.65, 100))}
+    frags, pres = _simulate(rng, seqs, lambda gc: 0.2 + gc, 1000)
+    m = GCModel(min_fragments=5000).fit(pres, frags)
+    assert m.skipped and m.weight(0.3) == 1.0 and m.weight(0.6) == 1.0
+    assert "skipped" in m.summary()
+
+
+def test_gcmodel_smoothing_keeps_unbiased_edge_near_one():
+    # GC-rich SCGs (as human BUSCO genes) with a thin AT-rich tail; unbiased reads. Independent
+    # bins swing at the thin edge (weights off by > 0.15); the smoothed curve stays within 0.1.
+    rng = np.random.default_rng(27)
+    seqs = {"gene_scg": _mosaic(rng, list(np.linspace(0.50, 0.72, 140)) + [0.36] * 2 + [0.42] * 2)}
+    frags, pres = _simulate(rng, seqs, lambda gc: 1.0, 6000)
+    gcs = (0.30, 0.34, 0.38, 0.42, 0.60)
+    raw = GCModel(bandwidth=0.001, min_expected=10, min_fragments=1000).fit(pres, frags)
+    m = GCModel(min_fragments=1000).fit(pres, frags)
+    assert max(abs(raw.weight(g) - 1) for g in gcs) > 0.15
+    assert max(abs(m.weight(g) - 1) for g in gcs) < 0.1
+    assert not m.in_support(0.20) and m.in_support(0.60)
