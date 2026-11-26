@@ -497,6 +497,20 @@ class GCModel:
             rows.append(f"{b * self.bw:.2f}\t{int(self.observed[b])}\t{self.expected[b]:.2f}\t{f:.4f}\t{w:.4f}\t{int(self.supported[b])}")
         return "\n".join(rows) + "\n"
 
+    @classmethod
+    def from_tsv(cls, text: str, max_weight: float = 5.0):
+        """Model back from to_tsv output (REVEAL gcmodel, or an earlier bam2so run)."""
+        rows = [r.split("\t") for r in text.strip().splitlines()[1:]]
+        m = cls(bin_width=round(float(rows[1][0]) - float(rows[0][0]), 6), max_weight=max_weight)
+        if len(rows) != m.nbins:
+            raise ValueError(f"GC model: {len(rows)} bins, expected {m.nbins}")
+        m.observed = np.array([float(r[1]) for r in rows])
+        m.expected = np.array([float(r[2]) for r in rows])
+        m.factor = np.array([float(r[3]) for r in rows])
+        m.supported = np.array([r[5] == "1" for r in rows])
+        m.skipped = not m.supported.any()
+        return m
+
 
 def fragment_span(read):
     """(start, end, counts_for_model) of the DNA fragment a read comes from, 0-based half-open.

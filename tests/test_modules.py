@@ -2,6 +2,7 @@ import gzip
 from io import StringIO
 
 import numpy as np
+from pathlib import Path
 import pytest
 
 from modules import (
@@ -829,3 +830,54 @@ def test_gcmodel_smoothing_keeps_unbiased_edge_near_one():
     assert max(abs(raw.weight(g) - 1) for g in gcs) > 0.15
     assert max(abs(m.weight(g) - 1) for g in gcs) < 0.1
     assert not m.in_support(0.20) and m.in_support(0.60)
+
+
+def test_gcmodel_tsv_round_trip_keeps_weights():
+    rng = np.random.default_rng(17)
+    seqs = {"gene_scg": _mosaic(rng, np.linspace(0.30, 0.65, 150))}
+    frags, pres = _simulate(rng, seqs, lambda gc: 0.2 + gc, 20000)
+    m = GCModel().fit(pres, frags)
+    back = GCModel.from_tsv(m.to_tsv())
+    assert (back.supported == m.supported).all() and not back.skipped
+    for g in np.arange(0.01, 1, 0.02):
+        assert abs(back.weight(g) - m.weight(g)) < 1e-3, g
+
+
+def test_gcmodel_command_fits_regions_and_bam2so_applies_it(tmp_path):
+    # genome of two chromosomes; reads only kept with GC-dependent probability. gcmodel learns the
+    # curve from a BED region; bam2so --gc-model-in applies it to a library of the same sample.
+    import subprocess, sys
+    pysam = pytest.importorskip("pysam")
+    rng = np.random.default_rng(19)
+    genome = {"chr1": _mosaic(rng, np.linspace(0.25, 0.65, 200)), "chr2": _mosaic(rng, [0.30] * 30)}
+    fa = tmp_path / "g.fa"
+    fa.write_text("".join(f">{k}\n{v}\n" for k, v in genome.items()))
+    pysam.faidx(str(fa))
+    frags, _ = _simulate(rng, genome, lambda gc: min(1.0, 0.1 + 1.8 * max(gc - 0.2, 0)), 30000)
+    hdr = {"HD": {"VN": "1.6", "SO": "coordinate"},
+           "SQ": [{"SN": k, "LN": len(v)} for k, v in genome.items()]}
+    unsorted = tmp_path / "u.bam"
+    with pysam.AlignmentFile(str(unsorted), "wb", header=hdr) as out:
+        for i, (k, st, en) in enumerate(sorted(frags, key=lambda f: (f[0], f[1]))):
+            a = pysam.AlignedSegment(out.header)
+            a.query_name, a.reference_name, a.reference_start = f"r{i}", k, st
+            a.query_sequence, a.cigarstring, a.mapping_quality = genome[k][st:en], f"{en - st}M", 60
+            a.query_qualities = pysam.qualitystring_to_array("I" * (en - st))
+            out.write(a)
+    bam = tmp_path / "s.bam"
+    pysam.sort("-o", str(bam), str(unsorted))
+    pysam.index(str(bam))
+    bed = tmp_path / "r.bed"
+    bed.write_text(f"chr1\t0\t{len(genome['chr1'])}\n")
+    src = Path(__file__).resolve().parent.parent / "src"
+    tsv = tmp_path / "m.tsv"
+    subprocess.run([sys.executable, str(src / "gcmodel.py"), "--infile", str(bam), "--fasta", str(fa),
+                    "--bed", str(bed), "--outfile", str(tsv)], check=True)
+    m = GCModel.from_tsv(tsv.read_text())
+    assert m.supported[int(0.30 / 0.02)] and m.weight(0.30) > 1.5  # AT-rich DNA under-covered
+    so = tmp_path / "s.so"
+    subprocess.run([sys.executable, str(src / "bam2so.py"), "--infile", str(bam), "--fasta", str(fa),
+                    "--gc-model-in", str(tsv), "--outfile", str(so)], check=True)
+    rows = (tmp_path / "s.so.gcreads.tsv").read_text().splitlines()[1:]
+    w = {r.split("\t")[0]: float(r.split("\t")[2]) for r in rows}
+    assert w["chr2"] > 1.5 and abs(w["chr1"] - 1) < 0.3, w

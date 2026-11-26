@@ -86,6 +86,11 @@ def main():
         help="TSV of the fitted GC model (default: <outfile>.gcmodel.tsv; not written when output goes to stdout).",
     )
     parser.add_argument(
+        "--gc-model-in", type=Path, metavar="FILE", default=None, dest="gcmodelin",
+        help="Apply this GC model (TSV from REVEAL gcmodel or an earlier --gc-correct run) instead of "
+             "fitting one on the SCG reads. It must come from the same sample. Implies --gc-correct.",
+    )
+    parser.add_argument(
         "--outfile", "-o", type=Path, metavar="FILE", default=None,
         help="Output file in SO format; if omitted, output is written to stdout.",
     )
@@ -122,7 +127,15 @@ def main():
                     or read.cigarstring is None or read.cigarstring == '*')
 
     model = None
-    if args.gccorrect:
+    if args.gcmodelin:
+        if not args.gcmodelin.is_file():
+            parser.error(f"File not found: {args.gcmodelin}")
+        model = GCModel.from_tsv(args.gcmodelin.read_text(), max_weight=args.gcmaxweight)
+        log.info("GC model read from %s", args.gcmodelin)
+        if model.skipped:
+            log.warning("GC model in %s has no supported bins; reads are not GC-corrected", args.gcmodelin)
+            model = None
+    elif args.gccorrect:
         scg_names = [n for n in reference_dict if n.endswith(args.scgend)]
         if not scg_names:
             parser.error(f"--gc-correct: no reference sequence ends with {args.scgend}")
