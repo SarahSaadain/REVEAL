@@ -322,8 +322,8 @@ class NormFactor:
         if len(per_scg_medians)==0:
             raise Exception("Unable to normalize; no valid coverage for a single copy gene")
 
-        # mean of per-SCG medians: each gene contributes equally regardless of length
-        normfactor=sum(per_scg_medians)/len(per_scg_medians)
+        # median of per-SCG medians: a few spiked genes cannot move the factor
+        normfactor=float(np.median(per_scg_medians))
 
         if normfactor==0:
             zero_pct=100.0*zero_positions/total_positions

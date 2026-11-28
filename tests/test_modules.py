@@ -678,3 +678,17 @@ def test_covstats_bootstrap_interval(tmp_path):
     assert 3 < st.loc["te", "cn_lo"] and st.loc["te", "cn_hi"] < 5.5
     assert np.isnan(st.loc["short", "cn_lo"])          # fewer than 3 windows
     assert "cn_lo" not in compute_stats(p, "s", 250).columns  # off by default in the function
+
+
+def test_computeNormalization_one_spiked_scg_does_not_move_factor():
+    # one SCG with spikes in 57% of its 250 bp windows has a window median of ~1000x
+    # while its position median is ~5x; it must not drag the factor to ~50x.
+    rng = np.random.default_rng(1)
+    ses = [SeqEntry("t", rng.poisson(5, 7000).tolist(), [], [], []) for _ in range(19)]
+    bad = rng.poisson(5, 7000).astype(float)
+    for w in rng.choice(28, 16, replace=False):
+        s = w * 250 + int(rng.integers(0, 125))
+        bad[s:s + 125] = 2300
+    ses.append(SeqEntry("t", bad.tolist(), [], [], []))
+    nf = NormFactor.computeNormFactorForSe(ses, 0, 0, 250)
+    assert 4 < nf < 7
