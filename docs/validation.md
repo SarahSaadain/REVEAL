@@ -220,7 +220,7 @@ The window-median values were not produced by running the new REVEAL code.
 They were recomputed offline from the per-position depths in the `.so` files of the runs above.
 The offline code uses the same rule as `REVEAL normalize --window 250` and `REVEAL covstats --window 250`.
 SCG ends were trimmed by 100 bp, as in `normalize`.
-Copy number = feature window median / mean of the SCG window medians.
+Copy number = feature window median / median of the SCG window medians.
 As a check, the offline plain median reproduced the REVEAL output (human: largest difference 0.005 copies, from rounding).
 
 Median shift against the full data of the same reads (min to max over read sets):

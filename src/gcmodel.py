@@ -27,7 +27,7 @@ from pathlib import Path
 
 import pysam
 
-from modules import GCModel, fragment_span
+from modules import GCModel, fragment_span, usable_read
 from version import __version__
 
 log = logging.getLogger(__name__)
@@ -39,7 +39,7 @@ def region_fragments(aln, contig, start, end, mapqth):
     out = []
     for read in aln.fetch(contig, start, end):
         # same read filter as bam2so, so both curves count the same fragments
-        if read.is_unmapped or read.is_secondary or read.is_supplementary or read.mapping_quality < mapqth:
+        if not usable_read(read) or read.mapping_quality < mapqth:
             continue
         st, en, count = fragment_span(read)
         if count and st >= start and en <= end:
@@ -81,9 +81,16 @@ def main():
     for line in args.bed.read_text().splitlines():
         if not line.strip() or line.startswith(("#", "track", "browser")):
             continue
-        contig, start, end = line.split("\t")[:3]
-        start, end = int(start), int(end)
+        try:
+            contig, start, end = line.split()[:3]
+            start, end = int(start), int(end)
+        except ValueError:
+            parser.error(f"bad BED line: {line!r}")
+        if contig not in fa.references or contig not in aln.references:
+            parser.error(f"BED contig {contig} is not in both the FASTA and the BAM")
         name = f"{contig}:{start}-{end}"
+        if name in prefixes:  # duplicate line: would count its fragments twice
+            continue
         seq = fa.fetch(contig, start, end)
         if args.masklower:
             seq = seq.translate(_LOWER_TO_N)

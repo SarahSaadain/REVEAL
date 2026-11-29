@@ -26,7 +26,7 @@ from pathlib import Path
 
 import pysam
 
-from modules import GCModel, SeqBuilder, Writer, fragment_span, load_fasta
+from modules import GCModel, SeqBuilder, Writer, fragment_span, load_fasta, usable_read
 from version import __version__
 
 log = logging.getLogger(__name__)
@@ -122,15 +122,14 @@ def main():
     mode = 'rb' if str(args.infile).lower().endswith('.bam') else 'r'
     log.info("Processing file: %s with mode: %s", args.infile, mode)
 
-    def usable(read):
-        return not (read.is_unmapped or read.is_secondary or read.is_supplementary
-                    or read.cigarstring is None or read.cigarstring == '*')
-
     model = None
     if args.gcmodelin:
         if not args.gcmodelin.is_file():
             parser.error(f"File not found: {args.gcmodelin}")
-        model = GCModel.from_tsv(args.gcmodelin.read_text(), max_weight=args.gcmaxweight)
+        try:
+            model = GCModel.from_tsv(args.gcmodelin.read_text(), max_weight=args.gcmaxweight)
+        except (ValueError, IndexError) as e:
+            parser.error(f"{args.gcmodelin}: {e}")
         log.info("GC model read from %s", args.gcmodelin)
         if model.skipped:
             log.warning("GC model in %s has no supported bins; reads are not GC-corrected", args.gcmodelin)
@@ -143,7 +142,7 @@ def main():
         with pysam.AlignmentFile(str(args.infile), mode) as fh:
             frags = []
             for read in fh:
-                if usable(read) and read.reference_name in scg_pre and read.mapping_quality >= args.mapqth:
+                if usable_read(read) and read.reference_name in scg_pre and read.mapping_quality >= args.mapqth:
                     st, en, count = fragment_span(read)
                     if count:
                         frags.append((read.reference_name, st, en))

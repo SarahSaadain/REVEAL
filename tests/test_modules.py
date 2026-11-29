@@ -895,3 +895,38 @@ def test_gcmodel_command_fits_regions_and_bam2so_applies_it(tmp_path):
     rows = (tmp_path / "s.so.gcreads.tsv").read_text().splitlines()[1:]
     w = {r.split("\t")[0]: float(r.split("\t")[2]) for r in rows}
     assert w["chr2"] > 1.5 and abs(w["chr1"] - 1) < 0.3, w
+
+
+def test_computeNormalization_most_scgs_at_zero_raises_clear_error():
+    ses = [SeqEntry("t", [0] * 1000, [], [], []) for _ in range(3)] + [SeqEntry("t", [5] * 1000, [], [], [])]
+    with pytest.raises(Exception, match="Insufficient coverage"):
+        NormFactor.computeNormFactorForSe(ses, 0, 0, 250)
+
+
+def test_gcmodel_from_tsv_rejects_garbage():
+    for bad in ("", "gc_bin_start\tobserved\n", "a\tb\nnot\ttsv\n"):
+        with pytest.raises(ValueError):
+            GCModel.from_tsv(bad)
+
+
+def test_bam2so_gc_model_in_skipped_model_runs_uncorrected(tmp_path):
+    import subprocess, sys
+    pysam = pytest.importorskip("pysam")
+    fa = tmp_path / "g.fa"
+    fa.write_text(">chr1\n" + "ACGT" * 100 + "\n")
+    sam = tmp_path / "s.sam"
+    sam.write_text("@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:400\n"
+                   "r1\t0\tchr1\t1\t60\t50M\t*\t0\t0\t" + "ACGT" * 12 + "AC\t" + "I" * 50 + "\n")
+    tsv = tmp_path / "m.tsv"
+    tsv.write_text("gc_bin_start\tobserved\texpected\tfactor\tweight\tsupported\n"
+                   + "".join(f"{b * 0.02:.2f}\t0\t0.00\t1.0000\t1.0000\t0\n" for b in range(50)))
+    src = Path(__file__).resolve().parent.parent / "src"
+    so = tmp_path / "s.so"
+    r = subprocess.run([sys.executable, str(src / "bam2so.py"), "--infile", str(sam), "--fasta", str(fa),
+                        "--gc-model-in", str(tsv), "--outfile", str(so)])
+    assert r.returncode == 0 and so.exists()
+    bad = tmp_path / "bad.tsv"
+    bad.write_text("")
+    r = subprocess.run([sys.executable, str(src / "bam2so.py"), "--infile", str(sam), "--fasta", str(fa),
+                        "--gc-model-in", str(bad), "--outfile", str(so)], capture_output=True)
+    assert r.returncode == 2

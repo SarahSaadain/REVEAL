@@ -501,6 +501,8 @@ class GCModel:
     def from_tsv(cls, text: str, max_weight: float = 5.0):
         """Model back from to_tsv output (REVEAL gcmodel, or an earlier bam2so run)."""
         rows = [r.split("\t") for r in text.strip().splitlines()[1:]]
+        if len(rows) < 2 or any(len(r) < 6 for r in rows):
+            raise ValueError("not a GC model TSV (expected the 6-column table from REVEAL gcmodel or bam2so)")
         m = cls(bin_width=round(float(rows[1][0]) - float(rows[0][0]), 6), max_weight=max_weight)
         if len(rows) != m.nbins:
             raise ValueError(f"GC model: {len(rows)} bins, expected {m.nbins}")
@@ -510,6 +512,12 @@ class GCModel:
         m.supported = np.array([r[5] == "1" for r in rows])
         m.skipped = not m.supported.any()
         return m
+
+
+def usable_read(read) -> bool:
+    """Mapped, primary alignment with a CIGAR: the reads bam2so and gcmodel both count."""
+    return not (read.is_unmapped or read.is_secondary or read.is_supplementary
+                or read.cigarstring is None or read.cigarstring == '*')
 
 
 def fragment_span(read):

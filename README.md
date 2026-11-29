@@ -328,7 +328,7 @@ The window median is the median of these window means.
 A last window shorter than half the window size is dropped.
 A sequence shorter than one window uses its plain mean.
 For SCGs, `--end-distance` bp are removed at each end first.
-The SCG factor is the mean of the window medians over all SCGs.
+The SCG factor is the median of the window medians over all SCGs.
 The feature value is `median_cov` from `REVEAL covstats`.
 Set the window size with `--window` in `REVEAL normalize` and `REVEAL covstats`.
 Use the same value in both.
@@ -518,7 +518,7 @@ Main conversion pipeline:
 
 ### `normalize-so.py`
 
-Normalizes coverage to SCG depth. The normalization factor is the mean of the per-SCG window medians, after excluding the sequence ends. See [Copy number and sequencing depth](#copy-number-and-sequencing-depth).
+Normalizes coverage to SCG depth. The normalization factor is the median of the per-SCG window medians, after excluding the sequence ends. See [Copy number and sequencing depth](#copy-number-and-sequencing-depth).
 
 ### `estimate-so.py`
 
@@ -566,7 +566,7 @@ pytest
 
 3. **Threshold tuning**: Adjust `--mc-snp`, `--mf-snp`, etc. based on coverage depth and expected variation rates.
 
-4. **Single-copy genes**: If normalizing, ensure your reference includes sequences with the `_scg` suffix (or your chosen `--scg-end`); coverage is normalized to the mean of their window medians.
+4. **Single-copy genes**: If normalizing, ensure your reference includes sequences with the `_scg` suffix (or your chosen `--scg-end`); coverage is normalized to the median of their window medians.
 
 5. **Large files**: SO format can be space-intensive. Consider gzip compression for archival:
    ```bash

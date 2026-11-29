@@ -126,7 +126,7 @@ def bootstrap_ci(df: pd.DataFrame, wmeans: list, nboot: int, scg_suffix: str, se
     """
     95 % interval of each copy number (median_cov) by bootstrap.
     Each round resamples the feature's windows (median of window means) and the SCGs
-    (mean of their window medians, relative to its full-data value), and takes the ratio.
+    (median of their window medians, relative to its full-data value), and takes the ratio.
     So the interval grows with low depth, few windows (short features), patchy coverage
     and disagreeing SCGs. NaN for features with fewer than 3 windows.
     Systematic biases (short reads, diverged copies, cross-mapping) are not covered.
@@ -134,9 +134,9 @@ def bootstrap_ci(df: pd.DataFrame, wmeans: list, nboot: int, scg_suffix: str, se
     rng = np.random.default_rng(seed)
     is_scg = df["seqid"].str.endswith(scg_suffix).to_numpy()
     scg_meds = np.array([np.median(w) for w, s in zip(wmeans, is_scg) if s and w is not None])
-    if len(scg_meds) >= 3 and scg_meds.mean() > 0:
+    if len(scg_meds) >= 3 and np.median(scg_meds) > 0:
         pick = rng.integers(0, len(scg_meds), (nboot, len(scg_meds)))
-        rel_factor = scg_meds[pick].mean(axis=1) / scg_meds.mean()
+        rel_factor = np.median(scg_meds[pick], axis=1) / np.median(scg_meds)
     else:
         rel_factor = np.ones(nboot)  # too few SCGs to resample: factor treated as exact
     lo, hi = [], []
