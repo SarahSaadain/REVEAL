@@ -78,6 +78,7 @@ usage: REVEAL [-h] <subcommand> ...
 
 Subcommands:
   bam2so        Convert BAM/SAM → .so (sequence overview)
+  gcmodel       Fit a sample's GC model from genome reads
   normalize     Normalize .so coverage to single-copy genes
   estimate      Estimate per-entry coverage statistics
   so2plotable   Convert .so → R-plottable format
@@ -116,6 +117,58 @@ REVEAL bam2so \
 - `--mf-indel`: Minimum indel frequency (default: 0.01)
 - `--outfile`: Output SO file; if omitted, prints to stdout
 - `--log-level`: Logging verbosity, one of DEBUG, INFO, WARNING, ERROR, CRITICAL (default: INFO)
+
+**GC-bias correction (optional, off by default):**
+- `--gc-correct`: Learn the sample's GC bias from the reads on the single-copy genes and weight each read by the inverse of the bias at its fragment's GC. Coverage becomes fractional; SNP and indel counts and frequencies stay unweighted
+- `--gc-model-in FILE`: Apply a GC model from `REVEAL gcmodel` or an earlier `--gc-correct` run instead of fitting one. The model must come from the same sample. Implies `--gc-correct`
+- `--scg-end`: Suffix that identifies single-copy genes for the fit (default: `_scg`)
+- `--gc-max-weight`: Upper limit of a read's weight (default: 5)
+- `--gc-model FILE`: Where to write the fitted model (default: `<outfile>.gcmodel.tsv`)
+
+How the model works:
+- Reads are binned by fragment GC in 2 % bins. Each bin's factor is observed fragments over possible start positions, smoothed across neighbouring bins.
+- Multi-copy stretches inside SCGs are masked before fitting.
+- Reads at a GC with too little SCG support get weight 1, not an extrapolated correction.
+- With fewer than 5000 usable SCG fragments the correction is skipped with a warning and the output is uncorrected.
+
+With `--outfile`, a corrected run also writes `<outfile>.gcreads.tsv` with one row per sequence:
+
+| column | meaning |
+|--------|---------|
+| `seqid` | sequence name |
+| `reads` | reads on the sequence |
+| `mean_weight` | mean GC weight of those reads |
+| `frac_outside_scg_gc` | share of reads at a GC the SCGs do not cover; these reads are not corrected |
+
+A high `frac_outside_scg_gc` means the copy number of that sequence is not GC-corrected. This is common for AT-rich features when the SCGs are GC-rich. Use `REVEAL gcmodel` for those.
+
+---
+
+### 1b. Fit the GC Model from Genome Regions
+
+```bash
+REVEAL gcmodel \
+  --infile sample_on_genome.bam \
+  --fasta genome.fa \
+  --bed regions.bed \
+  --outfile sample.gcmodel.tsv
+
+REVEAL bam2so --infile lib.bam --fasta library.fa --gc-model-in sample.gcmodel.tsv --outfile lib.so
+```
+
+This fits the same model as `--gc-correct`, but from reads on genome regions, which can span a wider GC range than the SCGs.
+- Use unique, single-copy regions. Leave out repeats, N stretches and sex chromosomes.
+- Each BED region is treated as its own sequence. Only fragments that lie fully inside a region count.
+- Keep the BED to a few tens of Mb, because the fit scans every region once per fragment length.
+
+**Parameters:**
+- `--infile`: Indexed BAM or CRAM of the sample's reads on the genome (required)
+- `--fasta`: Indexed genome FASTA the reads were mapped to (required)
+- `--bed`: Regions to learn from (chrom, start, end; 0-based) (required)
+- `--mapqth`: Minimum mapping quality (default: 5, as bam2so)
+- `--mask-lower`: Treat soft-masked (lower-case) bases as N, so repeats are left out
+- `--min-fragments`: Skip the model (all weights 1) below this many fragments (default: 5000)
+- `--outfile`: GC model TSV (required)
 
 ---
 
