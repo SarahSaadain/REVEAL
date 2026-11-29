@@ -2,9 +2,12 @@ import gzip
 from io import StringIO
 
 import numpy as np
+from pathlib import Path
 import pytest
 
 from modules import (
+    GCModel,
+    fragment_span,
     Indel,
     NormFactor,
     PlotableFormater,
@@ -692,3 +695,203 @@ def test_computeNormalization_one_spiked_scg_does_not_move_factor():
     ses.append(SeqEntry("t", bad.tolist(), [], [], []))
     nf = NormFactor.computeNormFactorForSe(ses, 0, 0, 250)
     assert 4 < nf < 7
+
+
+# ---------------------------------------------------------------- GC correction
+
+def _mosaic(rng, gcs, block=200):
+    """Random sequence built from blocks with the given GC fractions."""
+    out = []
+    for g in gcs:
+        p = [(1 - g) / 2, g / 2, g / 2, (1 - g) / 2]
+        out.append("".join(rng.choice(list("ACGT"), size=block, p=p)))
+    return "".join(out)
+
+
+def _simulate(rng, seqs, bias, n, L=60):
+    """Fragments of length L placed uniformly per bp, kept with probability bias(gc)."""
+    names = list(seqs)
+    lens = np.array([len(seqs[k]) - L for k in names], dtype=float)
+    pres = {k: GCModel.prefix(v) for k, v in seqs.items()}
+    out = []
+    while len(out) < n:
+        k = names[rng.choice(len(names), p=lens / lens.sum())]
+        st = int(rng.integers(0, len(seqs[k]) - L))
+        gc = GCModel.span_gc(pres[k], st, st + L)
+        if gc is not None and rng.random() < bias(gc):
+            out.append((k, st, st + L))
+    return out, pres
+
+
+def _median_ratio(seqs, frags, model, L=60):
+    covs = {}
+    for k, v in seqs.items():
+        b = SeqBuilder(v, k, 0)
+        pre = GCModel.prefix(v)
+        for name, st, en in frags:
+            if name == k:
+                w = 1.0 if model is None else model.weight(GCModel.span_gc(pre, st, en))
+                b.add_read(st, f"{L}M", 60, v[st:en], w)
+        covs[k] = np.median(np.asarray(b.covar)[L:-L])
+    return covs["feat"] / covs["gene_scg"]
+
+
+def test_gcmodel_corrects_at_rich_feature():
+    # SCG spans GC 0.25-0.70; feature is AT-rich and single copy. Depth rises steeply with GC,
+    # as in the wolf: uncorrected the feature reads low, corrected it reads ~1.
+    rng = np.random.default_rng(7)
+    seqs = {"gene_scg": _mosaic(rng, np.linspace(0.25, 0.70, 150)),
+            "feat": _mosaic(rng, [0.30] * 20)}
+    bias = lambda gc: min(1.0, 0.1 + 1.8 * max(gc - 0.2, 0))
+    frags, pres = _simulate(rng, seqs, bias, 40000)
+    model = GCModel().fit({"gene_scg": pres["gene_scg"]}, [f for f in frags if f[0] == "gene_scg"])
+    raw = _median_ratio(seqs, frags, None)
+    cor = _median_ratio(seqs, frags, model)
+    assert raw < 0.6, raw
+    assert abs(cor - 1.0) < 0.12, cor
+
+
+def test_gcmodel_no_bias_gives_weights_near_one():
+    rng = np.random.default_rng(3)
+    seqs = {"gene_scg": _mosaic(rng, np.linspace(0.30, 0.65, 150))}
+    frags, pres = _simulate(rng, seqs, lambda gc: 1.0, 30000)
+    model = GCModel().fit(pres, frags)
+    w = [model.weight(g) for g in (0.35, 0.45, 0.55, 0.62)]
+    assert all(abs(x - 1) < 0.15 for x in w), w
+
+
+def test_gcmodel_unsupported_bins_get_weight_one_and_weights_are_capped():
+    rng = np.random.default_rng(5)
+    seqs = {"gene_scg": _mosaic(rng, np.linspace(0.40, 0.60, 100))}
+    frags, pres = _simulate(rng, seqs, lambda gc: 0.02 if gc < 0.45 else 1.0, 20000)
+    model = GCModel(max_weight=5.0).fit(pres, frags)
+    assert not model.supported[int(0.10 / 0.02)]
+    assert model.weight(0.10) == 1.0  # no SCG support: not corrected
+    assert max(model.weight(g) for g in np.arange(0, 1, 0.02)) <= 5.0
+
+
+def test_gcmodel_masked_span_gets_weight_one():
+    pre = GCModel.prefix("ACGT" * 10 + "N" * 40)
+    assert GCModel.span_gc(pre, 40, 80) is None
+    assert GCModel.span_gc(pre, 0, 40) == 0.5
+    m = GCModel()
+    m.factor = np.full(m.nbins, 0.5)
+    m.supported = np.ones(m.nbins, dtype=bool)
+    assert m.weight(None) == 1.0 and m.weight(0.5) == 2.0
+
+
+def test_gcmodel_no_scg_reads_raises():
+    with pytest.raises(Exception, match="no usable reads"):
+        GCModel().fit({"x_scg": GCModel.prefix("ACGT" * 50)}, [])
+
+
+def test_seqbuilder_weight_scales_coverage_not_snp_frequency():
+    ref = "AAAAAAAAAA"
+    b = SeqBuilder(ref, "s", 5)
+    for _ in range(5):
+        b.add_read(0, "10M", 60, "AAAAATAAAA", 2.0)
+    for _ in range(5):
+        b.add_read(0, "10M", 60, "AAAAAAAAAA", 2.0)
+    se = b.toSeqEntry(mcsnp=3, mfsnp=0.4, mcindel=3, mfindel=0.1)
+    assert se.cov[5] == 20.0
+    assert b.rawcovar[5] == 10
+    assert len(se.snplist) == 1  # 5 of 10 reads, frequency 0.5, not 5 of 20
+
+
+def test_fragment_span_merged_and_pairs():
+    from types import SimpleNamespace as R
+    single = R(is_paired=False, is_proper_pair=False, template_length=0, reference_start=10, reference_end=70)
+    assert fragment_span(single) == (10, 70, True)
+    left = R(is_paired=True, is_proper_pair=True, template_length=300, reference_start=100,
+             reference_end=250, next_reference_start=250)
+    right = R(is_paired=True, is_proper_pair=True, template_length=-300, reference_start=250,
+              reference_end=400, next_reference_start=100)
+    assert fragment_span(left) == (100, 400, True)
+    assert fragment_span(right) == (100, 400, False)
+
+
+def test_gcmodel_ignores_multicopy_stretch_in_an_scg():
+    # one SCG carries a 400 bp stretch with 40x the reads (as 16541at33554 in dog); without
+    # masking its GC bin would dominate. With masking, no-bias weights stay near 1.
+    rng = np.random.default_rng(11)
+    seqs = {"a_scg": _mosaic(rng, np.linspace(0.30, 0.65, 100)), "b_scg": _mosaic(rng, [0.50] * 30)}
+    frags, pres = _simulate(rng, seqs, lambda gc: 1.0, 20000)
+    frags += [("b_scg", int(s), int(s) + 60) for s in rng.integers(2000, 2340, 40 * 400 // 60 * 30)]
+    model = GCModel().fit(pres, frags)
+    assert model.n_masked_fragments > 5000
+    w = [model.weight(g) for g in (0.35, 0.45, 0.50, 0.55, 0.62)]
+    assert all(abs(x - 1) < 0.2 for x in w), w
+
+
+def test_gcmodel_skips_when_too_few_scg_reads():
+    rng = np.random.default_rng(13)
+    seqs = {"gene_scg": _mosaic(rng, np.linspace(0.30, 0.65, 100))}
+    frags, pres = _simulate(rng, seqs, lambda gc: 0.2 + gc, 1000)
+    m = GCModel(min_fragments=5000).fit(pres, frags)
+    assert m.skipped and m.weight(0.3) == 1.0 and m.weight(0.6) == 1.0
+    assert "skipped" in m.summary()
+
+
+def test_gcmodel_smoothing_keeps_unbiased_edge_near_one():
+    # GC-rich SCGs (as human BUSCO genes) with a thin AT-rich tail; unbiased reads. Independent
+    # bins swing at the thin edge (weights off by > 0.15); the smoothed curve stays within 0.1.
+    rng = np.random.default_rng(27)
+    seqs = {"gene_scg": _mosaic(rng, list(np.linspace(0.50, 0.72, 140)) + [0.36] * 2 + [0.42] * 2)}
+    frags, pres = _simulate(rng, seqs, lambda gc: 1.0, 6000)
+    gcs = (0.30, 0.34, 0.38, 0.42, 0.60)
+    raw = GCModel(bandwidth=0.001, min_expected=10, min_fragments=1000).fit(pres, frags)
+    m = GCModel(min_fragments=1000).fit(pres, frags)
+    assert max(abs(raw.weight(g) - 1) for g in gcs) > 0.15
+    assert max(abs(m.weight(g) - 1) for g in gcs) < 0.1
+    assert not m.in_support(0.20) and m.in_support(0.60)
+
+
+def test_gcmodel_tsv_round_trip_keeps_weights():
+    rng = np.random.default_rng(17)
+    seqs = {"gene_scg": _mosaic(rng, np.linspace(0.30, 0.65, 150))}
+    frags, pres = _simulate(rng, seqs, lambda gc: 0.2 + gc, 20000)
+    m = GCModel().fit(pres, frags)
+    back = GCModel.from_tsv(m.to_tsv())
+    assert (back.supported == m.supported).all() and not back.skipped
+    for g in np.arange(0.01, 1, 0.02):
+        assert abs(back.weight(g) - m.weight(g)) < 1e-3, g
+
+
+def test_gcmodel_command_fits_regions_and_bam2so_applies_it(tmp_path):
+    # genome of two chromosomes; reads only kept with GC-dependent probability. gcmodel learns the
+    # curve from a BED region; bam2so --gc-model-in applies it to a library of the same sample.
+    import subprocess, sys
+    pysam = pytest.importorskip("pysam")
+    rng = np.random.default_rng(19)
+    genome = {"chr1": _mosaic(rng, np.linspace(0.25, 0.65, 200)), "chr2": _mosaic(rng, [0.30] * 30)}
+    fa = tmp_path / "g.fa"
+    fa.write_text("".join(f">{k}\n{v}\n" for k, v in genome.items()))
+    pysam.faidx(str(fa))
+    frags, _ = _simulate(rng, genome, lambda gc: min(1.0, 0.1 + 1.8 * max(gc - 0.2, 0)), 30000)
+    hdr = {"HD": {"VN": "1.6", "SO": "coordinate"},
+           "SQ": [{"SN": k, "LN": len(v)} for k, v in genome.items()]}
+    unsorted = tmp_path / "u.bam"
+    with pysam.AlignmentFile(str(unsorted), "wb", header=hdr) as out:
+        for i, (k, st, en) in enumerate(sorted(frags, key=lambda f: (f[0], f[1]))):
+            a = pysam.AlignedSegment(out.header)
+            a.query_name, a.reference_name, a.reference_start = f"r{i}", k, st
+            a.query_sequence, a.cigarstring, a.mapping_quality = genome[k][st:en], f"{en - st}M", 60
+            a.query_qualities = pysam.qualitystring_to_array("I" * (en - st))
+            out.write(a)
+    bam = tmp_path / "s.bam"
+    pysam.sort("-o", str(bam), str(unsorted))
+    pysam.index(str(bam))
+    bed = tmp_path / "r.bed"
+    bed.write_text(f"chr1\t0\t{len(genome['chr1'])}\n")
+    src = Path(__file__).resolve().parent.parent / "src"
+    tsv = tmp_path / "m.tsv"
+    subprocess.run([sys.executable, str(src / "gcmodel.py"), "--infile", str(bam), "--fasta", str(fa),
+                    "--bed", str(bed), "--outfile", str(tsv)], check=True)
+    m = GCModel.from_tsv(tsv.read_text())
+    assert m.supported[int(0.30 / 0.02)] and m.weight(0.30) > 1.5  # AT-rich DNA under-covered
+    so = tmp_path / "s.so"
+    subprocess.run([sys.executable, str(src / "bam2so.py"), "--infile", str(bam), "--fasta", str(fa),
+                    "--gc-model-in", str(tsv), "--outfile", str(so)], check=True)
+    rows = (tmp_path / "s.so.gcreads.tsv").read_text().splitlines()[1:]
+    w = {r.split("\t")[0]: float(r.split("\t")[2]) for r in rows}
+    assert w["chr2"] > 1.5 and abs(w["chr1"] - 1) < 0.3, w

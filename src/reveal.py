@@ -5,6 +5,7 @@ REVEAL — central command for the REVEAL analysis pipeline
 Subcommands
 -----------
     bam2so        Convert BAM/SAM to sequence-overview (.so) format
+    gcmodel       Fit a sample's GC model from genome reads
     normalize     Normalize .so coverage to single-copy genes
     estimate      Estimate per-entry coverage statistics from a .so file
     so2plotable   Convert .so to R-plottable format
@@ -29,6 +30,7 @@ _SRC = Path(__file__).parent
 
 _SUBCOMMANDS = {
     "bam2so":      (_SRC / "bam2so.py",      "Convert BAM/SAM → .so (sequence overview)"),
+    "gcmodel":     (_SRC / "gcmodel.py",      "Fit a sample's GC model from genome reads (for bam2so --gc-model-in)"),
     "normalize":   (_SRC / "normalize-so.py", "Normalize .so coverage to single-copy genes"),
     "estimate":    (_SRC / "estimate-so.py",  "Estimate per-entry coverage statistics"),
     "so2plotable": (_SRC / "so2plotable.py",  "Convert .so → R-plottable format"),

@@ -11,6 +11,7 @@ Usage
 -----
     REVEAL bam2so --infile reads.bam --fasta genome.fa --outfile output.so
     REVEAL bam2so --infile reads.bam --fasta genome.fa --mc-snp 10 --mf-snp 0.05
+    REVEAL bam2so --infile reads.bam --fasta library.fa --gc-correct --outfile output.so
 
 Authors
 -------
@@ -20,11 +21,12 @@ Authors
 
 import argparse
 import logging
+from collections import defaultdict
 from pathlib import Path
 
 import pysam
 
-from modules import SeqBuilder, Writer, load_fasta
+from modules import GCModel, SeqBuilder, Writer, fragment_span, load_fasta
 from version import __version__
 
 log = logging.getLogger(__name__)
@@ -67,6 +69,28 @@ def main():
         help="Minimum frequency of indels (default: 0.01).",
     )
     parser.add_argument(
+        "--gc-correct", action="store_true", dest="gccorrect",
+        help="Weight each read by the inverse of its sample's GC bias, learnt from the reads on the "
+             "single-copy genes (see GCModel). Coverage becomes fractional; SNP and indel counts stay unweighted.",
+    )
+    parser.add_argument(
+        "--scg-end", type=str, default="_scg", metavar="STR", dest="scgend",
+        help="Suffix that identifies single-copy-gene entries, for --gc-correct (default: _scg).",
+    )
+    parser.add_argument(
+        "--gc-max-weight", type=float, default=5.0, metavar="W", dest="gcmaxweight",
+        help="Upper limit of a read's GC weight (default: 5).",
+    )
+    parser.add_argument(
+        "--gc-model", type=Path, metavar="FILE", default=None, dest="gcmodel",
+        help="TSV of the fitted GC model (default: <outfile>.gcmodel.tsv; not written when output goes to stdout).",
+    )
+    parser.add_argument(
+        "--gc-model-in", type=Path, metavar="FILE", default=None, dest="gcmodelin",
+        help="Apply this GC model (TSV from REVEAL gcmodel or an earlier --gc-correct run) instead of "
+             "fitting one on the SCG reads. It must come from the same sample. Implies --gc-correct.",
+    )
+    parser.add_argument(
         "--outfile", "-o", type=Path, metavar="FILE", default=None,
         help="Output file in SO format; if omitted, output is written to stdout.",
     )
@@ -98,6 +122,45 @@ def main():
     mode = 'rb' if str(args.infile).lower().endswith('.bam') else 'r'
     log.info("Processing file: %s with mode: %s", args.infile, mode)
 
+    def usable(read):
+        return not (read.is_unmapped or read.is_secondary or read.is_supplementary
+                    or read.cigarstring is None or read.cigarstring == '*')
+
+    model = None
+    if args.gcmodelin:
+        if not args.gcmodelin.is_file():
+            parser.error(f"File not found: {args.gcmodelin}")
+        model = GCModel.from_tsv(args.gcmodelin.read_text(), max_weight=args.gcmaxweight)
+        log.info("GC model read from %s", args.gcmodelin)
+        if model.skipped:
+            log.warning("GC model in %s has no supported bins; reads are not GC-corrected", args.gcmodelin)
+            model = None
+    elif args.gccorrect:
+        scg_names = [n for n in reference_dict if n.endswith(args.scgend)]
+        if not scg_names:
+            parser.error(f"--gc-correct: no reference sequence ends with {args.scgend}")
+        scg_pre = {n: GCModel.prefix(reference_dict[n]) for n in scg_names}
+        with pysam.AlignmentFile(str(args.infile), mode) as fh:
+            frags = []
+            for read in fh:
+                if usable(read) and read.reference_name in scg_pre and read.mapping_quality >= args.mapqth:
+                    st, en, count = fragment_span(read)
+                    if count:
+                        frags.append((read.reference_name, st, en))
+        try:
+            model = GCModel(max_weight=args.gcmaxweight).fit(scg_pre, frags)
+        except Exception as e:
+            log.error(str(e))
+            raise SystemExit(1)
+        (log.warning if model.skipped else log.info)(model.summary())
+        gc_out = args.gcmodel or (Path(f"{args.outfile}.gcmodel.tsv") if args.outfile else None)
+        if gc_out:
+            gc_out.write_text(model.to_tsv())
+        if model.skipped:
+            model = None  # too few SCG reads: run uncorrected
+
+    gcreads = defaultdict(lambda: [0, 0.0, 0])  # seqname -> reads, summed weight, reads outside SCG GC support
+    pre_name, pre = None, None  # prefix of the current reference only; reads come sorted by reference
     samfile = pysam.AlignmentFile(str(args.infile), mode)
 
     for read in samfile:
@@ -131,7 +194,16 @@ def main():
             seen_sequences.add(builder.seqname)
             builder = SeqBuilder(reference_dict[ref_name], ref_name, args.mapqth)
 
-        builder.add_read(pos, cigar, mapq, read_sequence)
+        weight = 1.0
+        if model is not None:
+            if ref_name != pre_name:
+                pre_name, pre = ref_name, GCModel.prefix(reference_dict[ref_name])
+            st, en, _ = fragment_span(read)
+            gcv = GCModel.span_gc(pre, st, en)
+            weight = model.weight(gcv)
+            r = gcreads[ref_name]
+            r[0] += 1; r[1] += weight; r[2] += 0 if model.in_support(gcv) else 1
+        builder.add_read(pos, cigar, mapq, read_sequence, weight)
 
     samfile.close()
 
@@ -145,6 +217,14 @@ def main():
             empty_builder = SeqBuilder(ref_sequence, ref_name, args.mapqth)
             empty_entry = empty_builder.toSeqEntry(args.mcsnp, args.mfsnp, args.mcindel, args.mfindel)
             writer.write(str(empty_entry))
+
+    # per sequence: how much of its coverage rests on GC where the SCGs give no support
+    if model is not None and args.outfile:
+        rows = ["seqid\treads\tmean_weight\tfrac_outside_scg_gc"]
+        for name in reference_dict:
+            n, w, out = gcreads.get(name, (0, 0.0, 0))
+            rows.append(f"{name}\t{n}\t{w / n if n else 1.0:.4f}\t{out / n if n else 0.0:.4f}")
+        Path(f"{args.outfile}.gcreads.tsv").write_text("\n".join(rows) + "\n")
 
 
 if __name__ == "__main__":
