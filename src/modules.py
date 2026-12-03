@@ -301,10 +301,11 @@ class NormFactor:
         return NormFactor.computeNormStats(seqEntries,minDistance,quantile,window)[0]
 
     @classmethod
-    def computeNormStats(cls, seqEntries: list, minDistance:int,quantile:int,window:int=0):
+    def perScgDepths(cls, seqEntries: list, minDistance:int,quantile:int,window:int=0):
+        # ([(scg name, window median depth)], positions, zero positions) over the usable SCGs
         assert quantile<50 and quantile>=0
         assert minDistance >=0
-        per_scg_medians=[]
+        depths=[]
         total_positions=0
         zero_positions=0
         for se in seqEntries:
@@ -317,7 +318,13 @@ class NormFactor:
                 continue
             total_positions+=len(cov)
             zero_positions+=int(np.count_nonzero(np.asarray(cov)==0))
-            per_scg_medians.append(window_median(cov, window))
+            depths.append((se.seqname,window_median(cov, window)))
+        return depths, total_positions, zero_positions
+
+    @classmethod
+    def computeNormStats(cls, seqEntries: list, minDistance:int,quantile:int,window:int=0):
+        depths,total_positions,zero_positions=NormFactor.perScgDepths(seqEntries,minDistance,quantile,window)
+        per_scg_medians=[d for _,d in depths]
 
         if len(per_scg_medians)==0:
             raise Exception("Unable to normalize; no valid coverage for a single copy gene")
@@ -334,6 +341,14 @@ class NormFactor:
             )
 
         return normfactor, len(per_scg_medians), zero_positions/total_positions
+
+    @classmethod
+    def scgSpread(cls, depths: dict, normfactor: float):
+        # per-SCG depth relative to the factor, and the CV (SD/mean, n-1) of the per-SCG depths
+        vals=np.asarray([d for _,d in depths],dtype=float)
+        cv=float(np.std(vals,ddof=1)/np.mean(vals)) if len(vals)>1 and np.mean(vals)>0 else float("nan")
+        rows=[(n,d,d/normfactor) for n,d in depths]
+        return rows, cv
 
 
 def depth_class(scg_depth: float) -> str:

@@ -372,7 +372,7 @@ Recommendations:
 ### How accurate is each result?
 
 REVEAL reports this in three places:
-- `REVEAL normalize` logs the raw SCG depth and writes it to `<outfile>.report.tsv`, with a depth class (`>=3x`, `1-3x`, `<1x`). Below 1x it logs a warning.
+- `REVEAL normalize` logs the raw SCG depth and writes it to `<outfile>.report.tsv`, with a depth class (`>=3x`, `1-3x`, `<1x`) and `scg_cv`, the coefficient of variation of the per-SCG depths. Below 1x it logs a warning. `<outfile>.scg_spread.tsv` lists the depth of every SCG (absolute and relative to the factor), to see whether one gene drives the factor.
 - `REVEAL covstats --norm-report <report>` copies the depth and class into every row. It also adds `cn_lo` and `cn_hi`, a 95 % bootstrap interval for each copy number.
 - `REVEAL plot --stats <covstats.tsv>` draws the copy number as a dashed line with its interval as a band, and labels the SCG depth.
 

@@ -88,21 +88,29 @@ def main():
         parser.error(f"File not found: {args.seqentry}")
 
     try:
-        normfactor, n_scg, zero_frac = NormFactor.getNormStats(str(args.seqentry), args.scgend, args.enddist, args.quantile, args.window)
+        scgs = [se for se in SeqEntryReader(str(args.seqentry)) if se.seqname.endswith(args.scgend)]
+        if len(scgs) == 0:
+            raise Exception("Cannot normalize without single copy genes")
+        normfactor, n_scg, zero_frac = NormFactor.computeNormStats(scgs, args.enddist, args.quantile, args.window)
+        scg_depths = NormFactor.perScgDepths(scgs, args.enddist, args.quantile, args.window)[0]
+        del scgs
     except Exception as e:
         log.error(str(e))
         sys.exit(1)
 
     dclass = depth_class(normfactor)
-    msg = f"SCG depth {normfactor:.2f}x ({dclass}) from {n_scg} SCGs, {100 * zero_frac:.1f}% of SCG positions at zero depth"
+    spread_rows, scg_cv = NormFactor.scgSpread(scg_depths, normfactor)
+    msg = f"SCG depth {normfactor:.2f}x ({dclass}) from {n_scg} SCGs (CV between SCGs {scg_cv:.2f}), {100 * zero_frac:.1f}% of SCG positions at zero depth"
     if dclass == "<1x":
         log.warning(msg + "; copy numbers are noisy per feature, see docs/validation.md")
     else:
         log.info(msg)
     report = args.report or (Path(f"{args.outfile}.report.tsv") if args.outfile else None)
     if report:
-        report.write_text("scg_depth\tn_scg\tscg_zero_frac\tdepth_class\n"
-                          f"{normfactor:.3f}\t{n_scg}\t{zero_frac:.4f}\t{dclass}\n")
+        report.write_text("scg_depth\tn_scg\tscg_zero_frac\tdepth_class\tscg_cv\n"
+                          f"{normfactor:.3f}\t{n_scg}\t{zero_frac:.4f}\t{dclass}\t{scg_cv:.4f}\n")
+        spread = report.with_name(report.name.removesuffix(".report.tsv") + ".scg_spread.tsv")
+        spread.write_text("scg\tdepth\trelative_depth\n" + "".join(f"{n}\t{d:.3f}\t{r:.4f}\n" for n, d, r in spread_rows))
 
     if normfactor < args.mindepth:
         log.error(f"Sample rejected: SCG depth {normfactor:.2f}x is below --min-depth {args.mindepth}x; "

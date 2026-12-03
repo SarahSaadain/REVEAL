@@ -930,3 +930,42 @@ def test_bam2so_gc_model_in_skipped_model_runs_uncorrected(tmp_path):
     r = subprocess.run([sys.executable, str(src / "bam2so.py"), "--infile", str(sam), "--fasta", str(fa),
                         "--gc-model-in", str(bad), "--outfile", str(so)], capture_output=True)
     assert r.returncode == 2
+
+
+def _write_scg_so(path, depths, n=3000, seed=0):
+    rng = np.random.default_rng(seed)
+    lines = []
+    for i, d in enumerate(depths):
+        lines.append(f"g{i}_scg\tcov\t" + " ".join(str(v) for v in rng.poisson(d, n)))
+        lines.append(f"g{i}_scg\tambcov\t" + " ".join(["0"] * n))
+    path.write_text("\n".join(lines) + "\n")
+
+
+def _normalize(so, out, *extra):
+    import subprocess, sys
+    src = Path(__file__).resolve().parent.parent / "src"
+    return subprocess.run([sys.executable, str(src / "normalize-so.py"), "--so", str(so), "-o", str(out), *extra],
+                          capture_output=True, text=True)
+
+
+def test_normalize_rejects_near_empty_sample_but_writes_report(tmp_path):
+    so = tmp_path / "thin.so"
+    _write_scg_so(so, [0.16] * 10)
+    out = tmp_path / "thin.norm.so"
+    r = _normalize(so, out)
+    assert r.returncode == 1 and "below --min-depth" in r.stderr
+    assert not out.exists()
+    assert (tmp_path / "thin.norm.so.report.tsv").exists()
+    assert _normalize(so, out, "--min-depth", "0").returncode == 0 and out.exists()
+
+
+def test_normalize_writes_scg_spread_and_cv(tmp_path):
+    so = tmp_path / "ok.so"
+    _write_scg_so(so, [4.0, 4.0, 5.0, 6.0, 4.0])
+    out = tmp_path / "ok.norm.so"
+    assert _normalize(so, out).returncode == 0
+    rep = (tmp_path / "ok.norm.so.report.tsv").read_text().splitlines()
+    head, vals = rep[0].split("\t"), rep[1].split("\t")
+    assert head[-1] == "scg_cv" and 0 < float(vals[-1]) < 0.5
+    sp = (tmp_path / "ok.norm.so.scg_spread.tsv").read_text().splitlines()
+    assert sp[0] == "scg\tdepth\trelative_depth" and len(sp) == 6

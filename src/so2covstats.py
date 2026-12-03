@@ -18,7 +18,7 @@ Output columns
   median_cov   median of 250 bp window mean coverages (--window); copy-number proxy when SCG-normalised
   mean_cov     mean coverage; sensitive to spikes, compare against median_cov
   cn_lo, cn_hi 95 % bootstrap interval of median_cov (--bootstrap; NaN below 3 windows)
-  scg_depth, depth_class  raw SCG depth of the sample (only with --norm-report)
+  scg_depth, depth_class, scg_cv  raw SCG depth of the sample, its class and the CV of the per-SCG depths (only with --norm-report)
   mad_cov      median absolute deviation of coverage (robust spread)
   cv_cov       MAD / median; scale-independent variation (NaN if median=0)
   max_cov      peak coverage
@@ -217,6 +217,8 @@ def main():
         rep = pd.read_csv(args.norm_report, sep="\t")
         stats["scg_depth"] = rep.loc[0, "scg_depth"]
         stats["depth_class"] = rep.loc[0, "depth_class"]
+        if "scg_cv" in rep.columns:  # reports from before 1.2.0 have none
+            stats["scg_cv"] = rep.loc[0, "scg_cv"]
 
     stats.to_csv(outfile, sep="\t", index=False)
     log.info("Stats written to %s  (%d sequences)", outfile, len(stats))

@@ -386,10 +386,11 @@ It exits with status 1 and writes no normalized output.
 Set `--min-depth 0` to keep such samples anyway.
 
 **The coverage guard with the window median.**
-The guard stops only when the SCG factor is 0.
+The zero-factor guard alone would pass near-empty samples.
 With the old plain median, it refused 29 of 91 SCG-only thinned runs.
 With the window median it refused 2 of 91, and samples down to 0.003x SCG depth gave output, with copy numbers about 20 times too high.
-REVEAL now logs a warning below 1x, but it does not refuse such samples.
+The `--min-depth` rejection above closes this gap: those samples are below 0.5x and are refused.
+REVEAL also logs a warning below 1x.
 
 ### SCG spread
 
