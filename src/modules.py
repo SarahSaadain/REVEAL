@@ -1,3 +1,4 @@
+import bisect
 import os
 import re
 from collections import defaultdict
@@ -13,37 +14,68 @@ import numpy as np
 ####################################################################################
 
 
+class PositionMask:
+    """Set of 0-based positions kept as sorted [start, end) intervals, so a BED mask over
+    millions of bases costs a few numbers, not one dict entry per base."""
+
+    def __init__(self, intervals=()):
+        merged = []
+        for st, en in sorted(intervals):
+            if en <= st:
+                continue
+            if merged and st <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], en)
+            else:
+                merged.append([st, en])
+        self._starts = [m[0] for m in merged]
+        self._ends = [m[1] for m in merged]
+
+    def __contains__(self, pos) -> bool:
+        k = bisect.bisect_right(self._starts, pos) - 1
+        return k >= 0 and pos < self._ends[k]
+
+    def intervals(self):
+        return list(zip(self._starts, self._ends))
+
+    def with_positions(self, positions):
+        return PositionMask(self.intervals() + [(p, p + 1) for p in positions])
+
+    def array(self, n: int):
+        """Boolean list of length n: is each position masked."""
+        out = [False] * n
+        for st, en in zip(self._starts, self._ends):
+            if st >= n:
+                break
+            out[st : min(en, n)] = [True] * (min(en, n) - st)
+        return out
+
+
 def load_bed(bed_path: str):
     """
-    Reads a BED file and returns a dictionary of positions that are present in the file.
-    bed is 0-based coordinates
+    Reads a BED file and returns {chrom: PositionMask} of the positions it covers
+    (unknown chromosomes give an empty mask). BED is 0-based, half-open.
     """
-
-    # Using defaultdict(dict) for clean nested structure
-    result = defaultdict(lambda: defaultdict(bool))
-    if bed_path is None:
-        return result
-
-    with open(bed_path, "rt") as f:
-        for line in f:
-            line = line.rstrip("\n")
-            if (
-                not line
-                or line.startswith("#")
-                or line.startswith("track ")
-                or line.startswith("browser ")
-            ):
-                continue
-
-            fields = line.split("\t")
-            assert len(fields) >= 3
-            chrom = fields[0]
-            start = int(fields[1])
-            end = int(fields[2])
-
-            # BED is [start, end) → half-open, so end is exclusive
-            for pos in range(start, end):
-                result[chrom][pos] = True
+    intervals = defaultdict(list)
+    if bed_path is not None:
+        with open(bed_path, "rt") as f:
+            for line in f:
+                line = line.rstrip("\n")
+                if (
+                    not line
+                    or line.startswith("#")
+                    or line.startswith("track ")
+                    or line.startswith("browser ")
+                ):
+                    continue
+                fields = line.split("\t")
+                if len(fields) < 3:
+                    raise ValueError(
+                        f"{bed_path}: BED line needs 3 tab-separated fields: {line!r}"
+                    )
+                intervals[fields[0]].append((int(fields[1]), int(fields[2])))
+    result = defaultdict(PositionMask)
+    for chrom, ivs in intervals.items():
+        result[chrom] = PositionMask(ivs)
     return result
 
 
@@ -125,8 +157,10 @@ class SeqEntryReader:
             ...
     """
 
-    def __init__(self, file, need_ambcov=True):
+    def __init__(self, file, need_ambcov=True, only=None):
+        # only: optional name predicate; other records are skipped without being parsed
         self.file = file
+        self._only = only
         self._file = None
         self._should_close = False
         self._need_ambcov = need_ambcov
@@ -143,12 +177,14 @@ class SeqEntryReader:
             if not line:
                 # End of file — yield last record if any
                 if self._activeSeq:
-                    se = SeqEntry.parse(
-                        self._activeLines, need_ambcov=self._need_ambcov
+                    lines, self._activeSeq, self._activeLines = (
+                        self._activeLines,
+                        None,
+                        [],
                     )
-                    self._activeSeq = None
-                    self._activeLines = []
-                    return se
+                    if self._wanted(lines[0]):
+                        return SeqEntry.parse(lines, need_ambcov=self._need_ambcov)
+                self.close()
                 raise StopIteration
 
             line = line.rstrip("\n\r")
@@ -163,14 +199,17 @@ class SeqEntryReader:
                 self._activeLines = [line]
             # new record; safe and start new one
             elif seqName != self._activeSeq:
-                # New record starts
-                # Yield previous record
-                se = SeqEntry.parse(self._activeLines, need_ambcov=self._need_ambcov)
+                # New record starts; hand back the previous one
+                lines = self._activeLines
                 self._activeSeq = seqName
                 self._activeLines = [line]
-                return se
+                if self._wanted(lines[0]):
+                    return SeqEntry.parse(lines, need_ambcov=self._need_ambcov)
             else:
                 self._activeLines.append(line)
+
+    def _wanted(self, first_line: str) -> bool:
+        return self._only is None or self._only(first_line.split("\t")[0])
 
     def _open_file(self):
         if self._file is not None:
@@ -270,8 +309,10 @@ class NormFactor:
 
     @classmethod
     def getCovStat(cls, se, minDistance: int, quantile: int):
-        assert quantile < 50 and quantile >= 0
-        assert minDistance >= 0
+        if not 0 <= quantile < 50:
+            raise ValueError(f"quantile must be 0-49, got {quantile}")
+        if minDistance < 0:
+            raise ValueError(f"end distance must be >= 0, got {minDistance}")
         cov = se.cov
         ambcov = se.ambcov
         if minDistance > 0:
@@ -313,9 +354,14 @@ class NormFactor:
 
     @classmethod
     def computeNormStats(cls, seqEntries: list, minDistance: int, window: int = 0):
-        depths, total_positions, zero_positions = NormFactor.perScgDepths(
-            seqEntries, minDistance, window
+        return cls.normStatsFromDepths(
+            *NormFactor.perScgDepths(seqEntries, minDistance, window)
         )
+
+    @classmethod
+    def normStatsFromDepths(
+        cls, depths: list, total_positions: int, zero_positions: int
+    ):
         per_scg_medians = [d for _, d in depths]
 
         if len(per_scg_medians) == 0:
@@ -501,14 +547,14 @@ class GCModel:
     def in_support(self, gc) -> bool:
         return gc is not None and bool(self.supported[self._bin(gc)])
 
-    def weight(self, gc) -> float:
-        if gc is None:
-            return 1.0
-        b = self._bin(gc)
+    def _bin_weight(self, b: int) -> float:
         if not self.supported[b]:
             return 1.0
         f = self.factor[b]
         return self.max_weight if f <= 1.0 / self.max_weight else 1.0 / f
+
+    def weight(self, gc) -> float:
+        return 1.0 if gc is None else self._bin_weight(self._bin(gc))
 
     def summary(self) -> str:
         n = int(self.observed.sum())
@@ -529,12 +575,7 @@ class GCModel:
     def to_tsv(self) -> str:
         rows = ["gc_bin_start\tobserved\texpected\tfactor\tweight\tsupported"]
         for b in range(self.nbins):
-            f = self.factor[b]
-            w = (
-                1.0
-                if not self.supported[b]
-                else (self.max_weight if f <= 1.0 / self.max_weight else 1.0 / f)
-            )
+            f, w = self.factor[b], self._bin_weight(b)
             rows.append(
                 f"{b * self.bw:.2f}\t{int(self.observed[b])}\t{self.expected[b]:.2f}\t{f:.4f}\t{w:.4f}\t{int(self.supported[b])}"
             )
@@ -734,10 +775,10 @@ class SeqEntry:
 
     def __str__(self):
         # cov
-        tmp = " ".join([f"{i:.2f}" for i in self.cov])
+        tmp = " ".join(map("{:.2f}".format, self.cov))
         tpcov = "\t".join([self.seqname, "cov", tmp])
         # ambcov
-        tmp = " ".join([f"{i:.2f}" for i in self.ambcov])
+        tmp = " ".join(map("{:.2f}".format, self.ambcov))
         tpambcov = "\t".join([self.seqname, "ambcov", tmp])
         tp = [tpcov, tpambcov]
         for s in self.snplist:
@@ -748,8 +789,8 @@ class SeqEntry:
         return topr
 
     def normalize(self, normfactor: float):
-        cov = [float(i) / normfactor for i in self.cov]
-        ambcov = [float(i) / normfactor for i in self.ambcov]
+        cov = np.asarray(self.cov, dtype=float) / normfactor
+        ambcov = np.asarray(self.ambcov, dtype=float) / normfactor
         snplist = []
         for s in self.snplist:
             snplist.append(s.normalize(normfactor))
@@ -1034,18 +1075,19 @@ class PlotableFormater:
     def applyMask(cls, cov, ambcov, localmask, ymax):
         """
         Zero out cov/ambcov at masked or ymax-exceeding positions; mcov holds what was removed.
-        Pure: returns new cov, ambcov, mcov, mask — never mutates its inputs.
+        Pure: returns new cov, ambcov, mcov, mask (a PositionMask) and never mutates its inputs.
         """
         n = len(cov)
         cov = list(cov)
         ambcov = list(ambcov)
         mcov = [0] * n
-        mask = localmask.copy()
+        masked = localmask.array(n)
+        newly = []
 
         for i in range(n):
             c = cov[i]
-            # mask coverage if either in localmaks or coverage exceeds ymax
-            if i in mask:
+            # mask coverage if either in localmask or coverage exceeds ymax
+            if masked[i]:
                 ambcov[i] = 0
                 mcov[i] = cov[i]
                 cov[i] = 0
@@ -1053,9 +1095,9 @@ class PlotableFormater:
                 ambcov[i] = 0
                 mcov[i] = ymax
                 cov[i] = 0
-                mask[i] = True
+                newly.append(i)
 
-        return cov, ambcov, mcov, mask
+        return cov, ambcov, mcov, localmask.with_positions(newly)
 
     @classmethod
     def prepareForPrint(

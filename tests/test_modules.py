@@ -11,6 +11,7 @@ from modules import (
     Indel,
     NormFactor,
     PlotableFormater,
+    PositionMask,
     SeqBuilder,
     SeqEntry,
     SeqEntryReader,
@@ -414,7 +415,7 @@ def test_load_bed_half_open(tmp_path):
 
 def test_load_bed_none_path_returns_empty():
     result = load_bed(None)
-    assert result["anything"][0] is False
+    assert 0 not in result["anything"]
 
 
 def test_load_bed_skips_comments_and_headers(tmp_path):
@@ -423,7 +424,15 @@ def test_load_bed_skips_comments_and_headers(tmp_path):
 
     result = load_bed(str(bed))
 
-    assert list(result["chr1"].keys()) == [0, 1]
+    assert result["chr1"].intervals() == [(0, 2)]
+
+
+def test_position_mask_merges_overlaps_and_handles_huge_ranges():
+    m = PositionMask([(5, 10), (8, 12), (12, 15), (100, 100), (0, 2_000_000_000)])
+    assert m.intervals() == [(0, 2_000_000_000)]
+    m = PositionMask([(5, 10), (8, 12), (20, 21)])
+    assert [i for i in range(25) if i in m] == [5, 6, 7, 8, 9, 10, 11, 20]
+    assert m.array(8) == [False] * 5 + [True] * 3
 
 
 def test_getInsertion_at_position_zero():
@@ -564,11 +573,11 @@ def test_seqentryreader_reads_gzip_file(tmp_path):
 def test_applyMask_masks_ymax_and_localmask_without_mutating_inputs():
     cov = [5, 10, 3, 20]
     ambcov = [1, 2, 3, 4]
-    localmask = {1: True}
+    localmask = PositionMask([(1, 2)])
     cov_before, ambcov_before, localmask_before = (
         list(cov),
         list(ambcov),
-        dict(localmask),
+        localmask.intervals(),
     )
 
     new_cov, new_ambcov, mcov, mask = PlotableFormater.applyMask(
@@ -578,22 +587,25 @@ def test_applyMask_masks_ymax_and_localmask_without_mutating_inputs():
     assert new_cov == [5, 0, 3, 0]
     assert new_ambcov == [1, 0, 3, 0]
     assert mcov == [0, 10, 0, 15]
-    assert mask == {1: True, 3: True}  # position 3 newly masked for exceeding ymax
+    assert mask.intervals() == [
+        (1, 2),
+        (3, 4),
+    ]  # position 3 newly masked for exceeding ymax
     # inputs must be untouched
     assert cov == cov_before
     assert ambcov == ambcov_before
-    assert localmask == localmask_before
+    assert localmask.intervals() == localmask_before
 
 
 def test_prepareForPrint_does_not_mutate_se_or_tomask():
     se = SeqEntry("chr1", [5.0, 25.0], [1.0, 2.0], [], [])
-    tomask = {"chr1": {}}
+    tomask = {"chr1": PositionMask()}
 
     lines = PlotableFormater.prepareForPrint(se, "s1", tomask, ymax=15, bin_size=1)
 
     assert se.cov == [5.0, 25.0]
     assert se.ambcov == [1.0, 2.0]
-    assert tomask["chr1"] == {}
+    assert tomask["chr1"].intervals() == []
     assert len(lines) > 0
 
 
@@ -1290,3 +1302,107 @@ def test_so2plotable_name_clash_is_an_error(tmp_path):
     )
     r = _run("so2plotable.py", "--so", so, "--outdir", tmp_path / "pl")
     assert r.returncode != 0 and "both map to" in r.stderr
+
+
+def _smoke_so(path, alt_shift=0):
+    """Two sequences with one SNP and one insertion each, deep enough to pass every filter."""
+    ents = []
+    for name in ("a_scg", "te1"):
+        se = SeqEntry(
+            name,
+            np.full(400, 10.0),
+            np.zeros(400),
+            [SNP(name, 50, "A", 0, 4 + alt_shift, 0, 6 - alt_shift)],
+            [Indel(name, "ins", 100, 2, 5 + alt_shift)],
+        )
+        ents.append(str(se) + "\n")
+    Path(path).write_text("".join(ents))
+
+
+def test_stats_and_compare_commands_run_end_to_end(tmp_path):
+    outs = {}
+    for sid, shift in (("s1", 0), ("s2", 2)):
+        so = tmp_path / f"{sid}.so"
+        _smoke_so(so, shift)
+        for cmd, ext in (
+            ("so2covstats.py", "covstats"),
+            ("so2snpstats.py", "snpstats"),
+            ("so2indelstats.py", "indelstats"),
+        ):
+            out = tmp_path / f"{sid}.{ext}.tsv"
+            r = _run(cmd, "--so", so, "--sample-id", sid, "--outfile", out)
+            assert r.returncode == 0, (cmd, r.stderr)
+            assert len(out.read_text().splitlines()) >= 2, cmd  # header + data
+            outs.setdefault(ext, []).append(out)
+    for cmd, flag, ext in (
+        ("compare_covstats.py", "--stats", "covstats"),
+        ("compare_snpstats.py", "--snpstats", "snpstats"),
+        ("compare_indelstats.py", "--indelstats", "indelstats"),
+    ):
+        out = tmp_path / f"cmp.{ext}.tsv"
+        r = _run(cmd, flag, *outs[ext], "--outfile", out)
+        assert r.returncode == 0, (cmd, r.stderr)
+        assert len(out.read_text().splitlines()) >= 2, cmd
+
+
+def test_estimate_command_and_argument_checks(tmp_path):
+    so = tmp_path / "s.so"
+    _smoke_so(so)
+    r = _run("estimate-so.py", "--so", so, "--end-distance", 10)
+    assert r.returncode == 0, r.stderr
+    rows = [ln.split("\t") for ln in r.stdout.splitlines()]
+    assert [x[0] for x in rows] == ["a_scg", "te1"] and rows[0][1] == "400"
+    for bad in (["--exclude-quantile", "60"], ["--end-distance", "-1"]):
+        r = _run("estimate-so.py", "--so", so, *bad)
+        assert r.returncode == 2 and "Traceback" not in r.stderr, bad
+
+
+def test_seqentryreader_only_skips_other_records(tmp_path):
+    so = tmp_path / "s.so"
+    _smoke_so(so)
+    r = SeqEntryReader(str(so), only=lambda n: n.endswith("_scg"))
+    assert [se.seqname for se in r] == ["a_scg"]
+    r = SeqEntryReader(str(so), only=lambda n: n == "te1")  # unwanted record first
+    assert [se.seqname for se in r] == ["te1"]
+
+
+def test_normalize_arrays_stay_arrays_and_scale():
+    se = SeqEntry("x", np.array([2.0, 4.0]), np.array([1.0, 0.0]), [], [])
+    assert list(se.normalize(2.0).cov) == [1.0, 2.0]
+    assert (
+        "\t".join(str(se.normalize(2.0)).split("\n")[0].split("\t")[2:]) == "1.00 2.00"
+    )
+
+
+def test_gcmodel_tsv_weight_column_matches_applied_weight():
+    m = GCModel(bin_width=0.5, min_expected=0.0, max_weight=5.0)
+    m.observed = m.expected = np.array([1.0, 1.0])
+    m.factor = np.array([0.1, 2.0])
+    m.supported = np.array([True, True])
+    rows = [r.split("\t") for r in m.to_tsv().splitlines()[1:]]
+    assert [float(r[4]) for r in rows] == [m.weight(0.1), m.weight(0.9)] == [5.0, 0.5]
+
+
+def test_plot_exits_nonzero_when_r_fails(tmp_path, monkeypatch):
+    import subprocess
+
+    import plot
+
+    f = tmp_path / "a.plotable"
+    f.write_text("x\n")
+    monkeypatch.setattr(
+        plot.subprocess,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess(a, 1, b"", b""),
+    )
+    with pytest.raises(SystemExit) as e:
+        plot.single_file_mode(f, tmp_path / "out")
+    assert e.value.code == 1
+    with pytest.raises(SystemExit):
+        plot.single_folder_mode(tmp_path, tmp_path / "out", threads=2)
+    monkeypatch.setattr(
+        plot.subprocess,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess(a, 0, b"", b""),
+    )
+    plot.single_file_mode(f, tmp_path / "out")  # success: no exit

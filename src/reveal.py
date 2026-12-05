@@ -94,7 +94,8 @@ def main():
 
     script, _ = _SUBCOMMANDS[args.subcommand]
     result = subprocess.run([sys.executable, str(script)] + remaining)
-    sys.exit(result.returncode)
+    # a child killed by a signal has a negative code; report it as the shell does (128 + signal)
+    sys.exit(result.returncode if result.returncode >= 0 else 128 - result.returncode)
 
 
 if __name__ == "__main__":

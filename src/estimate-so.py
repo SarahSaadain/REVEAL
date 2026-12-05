@@ -20,17 +20,13 @@ import argparse
 import logging
 from pathlib import Path
 
+from cli import add_common_args, setup_logging
 from modules import NormFactor, SeqEntryReader, Writer
-from version import __version__
 
 log = logging.getLogger(__name__)
 
 
 def main():
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
-    )
-
     parser = argparse.ArgumentParser(
         description="Estimate average coverage statistics for each entry in a .so file.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -68,24 +64,17 @@ def main():
         default=None,
         help="Output file; if omitted, output is written to stdout.",
     )
-    parser.add_argument(
-        "--log-level",
-        dest="loglevel",
-        default="INFO",
-        choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
-        help="Set the logging level (default: INFO).",
-    )
-    parser.add_argument(
-        "--version", action="version", version=f"%(prog)s {__version__}"
-    )
+    add_common_args(parser)
 
     args = parser.parse_args()
-    logging.getLogger().setLevel(args.loglevel)
 
-    # if no output file is provided, don't write log to screen, otherwise it will mess up the output
-    if args.outfile is None:
-        logging.getLogger().setLevel("ERROR")
+    # no output file: data goes to stdout, so log only errors
+    setup_logging(args, to_stdout=args.outfile is None)
 
+    if not 0 <= args.quantile < 50:
+        parser.error("--exclude-quantile must be between 0 and 49")
+    if args.enddist < 0:
+        parser.error("--end-distance must be >= 0")
     if not args.seqentry.is_file():
         parser.error(f"File not found: {args.seqentry}")
 

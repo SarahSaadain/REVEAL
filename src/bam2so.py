@@ -26,17 +26,13 @@ from pathlib import Path
 
 import pysam
 
+from cli import add_common_args, setup_logging
 from modules import GCModel, SeqBuilder, Writer, fragment_span, load_fasta, usable_read
-from version import __version__
 
 log = logging.getLogger(__name__)
 
 
 def main():
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
-    )
-
     parser = argparse.ArgumentParser(
         description="Convert a BAM/SAM file to SO (sequence observation) format.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -143,23 +139,12 @@ def main():
         default=None,
         help="Output file in SO format; if omitted, output is written to stdout.",
     )
-    parser.add_argument(
-        "--log-level",
-        dest="loglevel",
-        default="INFO",
-        choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
-        help="Set the logging level (default: INFO).",
-    )
-    parser.add_argument(
-        "--version", action="version", version=f"%(prog)s {__version__}"
-    )
+    add_common_args(parser)
 
     args = parser.parse_args()
-    logging.getLogger().setLevel(args.loglevel)
 
-    # if no output file is provided, don't write log to screen, otherwise it will mess up the output
-    if args.outfile is None:
-        logging.getLogger().setLevel("ERROR")
+    # no output file: data goes to stdout, so log only errors
+    setup_logging(args, to_stdout=args.outfile is None)
 
     if not args.infile.is_file():
         parser.error(f"File not found: {args.infile}")
@@ -176,6 +161,12 @@ def main():
     log.info("Processing file: %s with mode: %s", args.infile, mode)
 
     model = None
+    if args.gcmodelin and args.gcmodel:
+        log.warning(
+            "--gc-model is ignored when --gc-model-in is given (no model is fitted)"
+        )
+    if args.gcmodel and not (args.gccorrect or args.gcmodelin):
+        log.warning("--gc-model has no effect without --gc-correct")
     if args.gcmodelin:
         if not args.gcmodelin.is_file():
             parser.error(f"File not found: {args.gcmodelin}")

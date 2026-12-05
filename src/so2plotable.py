@@ -19,8 +19,8 @@ import logging
 import re
 from pathlib import Path
 
+from cli import add_common_args, setup_logging
 from modules import PlotableFormater, SeqEntryReader, Writer, load_bed
-from version import __version__
 
 log = logging.getLogger(__name__)
 
@@ -110,10 +110,6 @@ def resolve_bin_size(parsed, seq_len: int) -> int:
 
 
 def main():
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
-    )
-
     parser = argparse.ArgumentParser(
         description="Convert a sequence overview (.so) file to R-plottable format.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -199,28 +195,17 @@ def main():
             "Default: 1 (no binning)."
         ),
     )
-    parser.add_argument(
-        "--log-level",
-        dest="loglevel",
-        default="INFO",
-        choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
-        help="Set the logging level (default: INFO).",
-    )
-    parser.add_argument(
-        "--version", action="version", version=f"%(prog)s {__version__}"
-    )
+    add_common_args(parser)
 
     args = parser.parse_args()
-    logging.getLogger().setLevel(args.loglevel)
 
     if args.outfile is not None and args.outputdir is not None:
         parser.error("provide either --outfile or --outdir, not both")
     if args.prefix != "" and args.outputdir is None:
         parser.error("--prefix only works when --outdir is provided")
 
-    # if no output file is provided, don't write log to screen, otherwise it will mess up the output
-    if args.outfile is None:
-        logging.getLogger().setLevel("ERROR")
+    # no output file: data goes to stdout, so log only errors
+    setup_logging(args, to_stdout=args.outfile is None)
 
     if not args.so.is_file():
         parser.error(f"File not found: {args.so}")

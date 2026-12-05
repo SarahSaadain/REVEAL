@@ -1,0 +1,19 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.10"
+      - run: pip install pysam numpy pandas pytest
+      # a skipped test (e.g. missing pysam) hides the bam2so tests, so skips fail the run
+      - run: |
+          pytest -q -rs | tee out.txt
+          ! grep -q SKIPPED out.txt

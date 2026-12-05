@@ -21,17 +21,13 @@ import logging
 import sys
 from pathlib import Path
 
+from cli import add_common_args, setup_logging
 from modules import NormFactor, SeqEntryReader, Writer, depth_class
-from version import __version__
 
 log = logging.getLogger(__name__)
 
 
 def main():
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
-    )
-
     parser = argparse.ArgumentParser(
         description="Normalize coverage in a .so file to single-copy gene mean coverage.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -62,14 +58,6 @@ def main():
         help="Distance from sequence ends excluded before computing the normalization factor (default: 100).",
     )
     parser.add_argument(
-        "--exclude-quantile",
-        type=int,
-        default=None,
-        metavar="N",
-        dest="quantile",
-        help="Ignored; the factor is the median of window medians. Accepted so old command lines still run.",
-    )
-    parser.add_argument(
         "--window",
         type=int,
         default=250,
@@ -87,6 +75,14 @@ def main():
         "0 disables the filter. (default: 0.5)",
     )
     parser.add_argument(
+        "--exclude-quantile",
+        type=int,
+        default=None,
+        metavar="N",
+        dest="quantile",
+        help="Ignored; the factor is the median of window medians. Accepted so old command lines still run.",
+    )
+    parser.add_argument(
         "--outfile",
         "-o",
         type=Path,
@@ -102,23 +98,12 @@ def main():
         help="TSV with the raw SCG depth and its depth class, for REVEAL covstats --norm-report "
         "(default: <outfile>.report.tsv; not written when output goes to stdout).",
     )
-    parser.add_argument(
-        "--log-level",
-        dest="loglevel",
-        default="INFO",
-        choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
-        help="Set the logging level (default: INFO).",
-    )
-    parser.add_argument(
-        "--version", action="version", version=f"%(prog)s {__version__}"
-    )
+    add_common_args(parser)
 
     args = parser.parse_args()
-    logging.getLogger().setLevel(args.loglevel)
 
-    # if no output file is provided, don't write log to screen, otherwise it will mess up the output
-    if args.outfile is None:
-        logging.getLogger().setLevel("ERROR")
+    # no output file: data goes to stdout, so log only errors
+    setup_logging(args, to_stdout=args.outfile is None)
 
     if args.quantile is not None:
         log.warning("--exclude-quantile has no effect on normalize and is ignored")
@@ -127,17 +112,21 @@ def main():
         parser.error(f"File not found: {args.seqentry}")
 
     try:
-        scgs = [
-            se
-            for se in SeqEntryReader(str(args.seqentry))
-            if se.seqname.endswith(args.scgend)
-        ]
+        scgs = list(
+            SeqEntryReader(
+                str(args.seqentry),
+                need_ambcov=False,
+                only=lambda name: name.endswith(args.scgend),
+            )
+        )
         if len(scgs) == 0:
             raise Exception("Cannot normalize without single copy genes")
-        normfactor, n_scg, zero_frac = NormFactor.computeNormStats(
+        scg_depths, total, zeros = NormFactor.perScgDepths(
             scgs, args.enddist, args.window
         )
-        scg_depths = NormFactor.perScgDepths(scgs, args.enddist, args.window)[0]
+        normfactor, n_scg, zero_frac = NormFactor.normStatsFromDepths(
+            scg_depths, total, zeros
+        )
         del scgs
     except Exception as e:
         log.error(str(e))

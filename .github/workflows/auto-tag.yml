@@ -31,6 +31,9 @@ jobs:
           VERSION=${TAG#v}
           sed -i "s/^__version__ = .*/__version__ = \"$VERSION\"/" src/version.py
           sed -i "s/^{% set version = .* %}/{% set version = \"$VERSION\" %}/" conda/meta.yaml
+          # the recipe's checksum must match the new tag's source tarball
+          SHA=$(curl -fsSL "https://github.com/${{ github.repository }}/archive/refs/tags/${TAG}.tar.gz" | sha256sum | cut -d' ' -f1)
+          sed -i "s/^{% set sha256 = .* %}/{% set sha256 = \"$SHA\" %}/" conda/meta.yaml
 
       - name: Sync version to main via PR
         if: steps.tag.outputs.new_tag != ''

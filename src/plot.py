@@ -20,16 +20,16 @@ Multi-file (merged/facet) mode — same seqid across individuals:
 
 Single folder mode:
     REVEAL plot --folder Dmel01_plottable
-    REVEAL plot --folder Dmel01_plottable --output results/
+    REVEAL plot --folder Dmel01_plottable --outdir results/
     REVEAL plot --folder Dmel01_plottable --log
     REVEAL plot --folder Dmel01_plottable --log 1000
     REVEAL plot --folder Dmel01_plottable --ymax 500
 
 Multi-folder (merged/facet) mode:
-    REVEAL plot --folders Dmel01_plottable Dmel02_plottable --output merged_results/
-    REVEAL plot --folders Dmel01_plottable Dmel02_plottable --output merged_results/ --log
-    REVEAL plot --folders Dmel01_plottable Dmel02_plottable --output merged_results/ --merged-dir kept_merges/
-    REVEAL plot --folders Dmel01_plottable Dmel02_plottable --output merged_results/ --ymax 500
+    REVEAL plot --folders Dmel01_plottable Dmel02_plottable --outdir merged_results/
+    REVEAL plot --folders Dmel01_plottable Dmel02_plottable --outdir merged_results/ --log
+    REVEAL plot --folders Dmel01_plottable Dmel02_plottable --outdir merged_results/ --merged-dir kept_merges/
+    REVEAL plot --folders Dmel01_plottable Dmel02_plottable --outdir merged_results/ --ymax 500
 
 Authors
 -------
@@ -62,8 +62,8 @@ def run_rscript(
     output_path: Path,
     extra_args: list[str] | None = None,
     capture: bool = False,
-):
-    """Call the R script with input and output paths, and optional extra flags."""
+) -> bool:
+    """Call the R script with input and output paths, and optional extra flags; True on success."""
     cmd = ["Rscript", str(R_SCRIPT), str(input_path), str(output_path)]
     if extra_args:
         cmd.extend(extra_args)
@@ -75,6 +75,7 @@ def run_rscript(
         )
         if capture and result.stderr:
             log.warning("stderr: %s", result.stderr.decode(errors="replace").strip())
+    return result.returncode == 0
 
 
 def merge_plotables(file_paths: list[Path], dest: Path):
@@ -88,13 +89,34 @@ def merge_plotables(file_paths: list[Path], dest: Path):
                 out_fh.write(content)
 
 
+def _run_all(fn, items, threads: int, errmsg: str) -> list[str]:
+    """Run fn(item) for every (name, ...) item on a thread pool; names of the failures."""
+    failed = []
+    with ThreadPoolExecutor(max_workers=threads) as pool:
+        futures = {pool.submit(fn, item): item[0] for item in items}
+        for fut in as_completed(futures):
+            exc = fut.exception()
+            if exc:
+                log.error("%s %s: %s", errmsg, futures[fut], exc)
+            if exc or not fut.result():
+                failed.append(futures[fut])
+    return failed
+
+
+def _finish(failed: list[str]):
+    if failed:
+        log.error("%d plot(s) failed: %s", len(failed), ", ".join(sorted(failed)))
+        sys.exit(1)
+    log.info("Done.")
+
+
 def single_file_mode(file: Path, output: Path, extra_args: list[str] | None = None):
     """Plot a single .plotable file."""
     output.mkdir(parents=True, exist_ok=True)
     out_path = output / (file.stem + ".png")
     log.info("[%s]", file.name)
-    run_rscript(file, out_path, extra_args)
-    log.info("Done.")
+    ok = run_rscript(file, out_path, extra_args)
+    _finish([] if ok else [file.name])
 
 
 def multi_file_mode(
@@ -126,9 +148,9 @@ def multi_file_mode(
         merge_plotables(files, merged_file)
         out_path = output / (Path(name).stem + ".png")
         log.info("Plotting merged file to %s", out_path)
-        run_rscript(merged_file, out_path, extra_args)
+        ok = run_rscript(merged_file, out_path, extra_args)
 
-    log.info("Done.")
+    _finish([] if ok else [name])
 
 
 def single_folder_mode(
@@ -154,18 +176,9 @@ def single_folder_mode(
         name, src_path = item
         out_path = output / (src_path.stem + ".png")
         log.info("[%s]", name)
-        run_rscript(src_path, out_path, extra_args, capture=capture)
+        return run_rscript(src_path, out_path, extra_args, capture=capture)
 
-    with ThreadPoolExecutor(max_workers=threads) as pool:
-        futures = {
-            pool.submit(_plot, item): item[0] for item in sorted(plotables.items())
-        }
-        for fut in as_completed(futures):
-            exc = fut.exception()
-            if exc:
-                log.error("Error plotting %s: %s", futures[fut], exc)
-
-    log.info("Done.")
+    _finish(_run_all(_plot, sorted(plotables.items()), threads, "Error plotting"))
 
 
 def multi_folder_mode(
@@ -221,19 +234,13 @@ def multi_folder_mode(
             merge_plotables(paths, merged_file)
             out_path = output / (Path(name).stem + ".png")
             log.info("[%s] — plotting merged file to %s", name, out_path)
-            run_rscript(merged_file, out_path, extra_args, capture=capture)
+            return run_rscript(merged_file, out_path, extra_args, capture=capture)
 
-        with ThreadPoolExecutor(max_workers=threads) as pool:
-            futures = {
-                pool.submit(_merge_and_plot, item): item[0]
-                for item in sorted(all_names.items())
-            }
-            for fut in as_completed(futures):
-                exc = fut.exception()
-                if exc:
-                    log.error("Error processing %s: %s", futures[fut], exc)
+        failed = _run_all(
+            _merge_and_plot, sorted(all_names.items()), threads, "Error processing"
+        )
 
-    log.info("Done.")
+    _finish(failed)
 
 
 def build_extra_args(
