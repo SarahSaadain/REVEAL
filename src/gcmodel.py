@@ -48,26 +48,67 @@ def region_fragments(aln, contig, start, end, mapqth):
 
 
 def main():
-    logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
+    )
     parser = argparse.ArgumentParser(
         description="Fit a sample's GC model from genome reads, for bam2so --gc-model-in.",
-        formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=__doc__,
     )
-    parser.add_argument("--infile", required=True, type=Path, metavar="FILE",
-                        help="Indexed BAM or CRAM of the sample's reads on the genome.")
-    parser.add_argument("--fasta", required=True, type=Path, metavar="FILE",
-                        help="Indexed genome FASTA the reads were mapped to.")
-    parser.add_argument("--bed", required=True, type=Path, metavar="FILE",
-                        help="Regions to learn from (chrom, start, end; 0-based).")
-    parser.add_argument("--mapqth", type=int, default=5, metavar="N",
-                        help="Minimum mapping quality of reads used (default: 5, as bam2so).")
-    parser.add_argument("--mask-lower", action="store_true", dest="masklower",
-                        help="Treat soft-masked (lower-case) bases as N, so repeats are left out.")
-    parser.add_argument("--min-fragments", type=int, default=5000, metavar="N", dest="minfrag",
-                        help="Skip the model (all weights 1) below this many fragments (default: 5000).")
-    parser.add_argument("--outfile", "-o", required=True, type=Path, metavar="FILE",
-                        help="GC model TSV.")
-    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument(
+        "--infile",
+        required=True,
+        type=Path,
+        metavar="FILE",
+        help="Indexed BAM or CRAM of the sample's reads on the genome.",
+    )
+    parser.add_argument(
+        "--fasta",
+        required=True,
+        type=Path,
+        metavar="FILE",
+        help="Indexed genome FASTA the reads were mapped to.",
+    )
+    parser.add_argument(
+        "--bed",
+        required=True,
+        type=Path,
+        metavar="FILE",
+        help="Regions to learn from (chrom, start, end; 0-based).",
+    )
+    parser.add_argument(
+        "--mapqth",
+        type=int,
+        default=5,
+        metavar="N",
+        help="Minimum mapping quality of reads used (default: 5, as bam2so).",
+    )
+    parser.add_argument(
+        "--mask-lower",
+        action="store_true",
+        dest="masklower",
+        help="Treat soft-masked (lower-case) bases as N, so repeats are left out.",
+    )
+    parser.add_argument(
+        "--min-fragments",
+        type=int,
+        default=5000,
+        metavar="N",
+        dest="minfrag",
+        help="Skip the model (all weights 1) below this many fragments (default: 5000).",
+    )
+    parser.add_argument(
+        "--outfile",
+        "-o",
+        required=True,
+        type=Path,
+        metavar="FILE",
+        help="GC model TSV.",
+    )
+    parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {__version__}"
+    )
     args = parser.parse_args()
 
     for f in (args.infile, args.fasta, args.bed):
@@ -75,8 +116,11 @@ def main():
             parser.error(f"File not found: {f}")
 
     fa = pysam.FastaFile(str(args.fasta))
-    aln = pysam.AlignmentFile(str(args.infile), "rc" if str(args.infile).lower().endswith(".cram") else "rb",
-                              reference_filename=str(args.fasta))
+    aln = pysam.AlignmentFile(
+        str(args.infile),
+        "rc" if str(args.infile).lower().endswith(".cram") else "rb",
+        reference_filename=str(args.fasta),
+    )
     prefixes, frags = {}, []
     for line in args.bed.read_text().splitlines():
         if not line.strip() or line.startswith(("#", "track", "browser")):
@@ -95,7 +139,10 @@ def main():
         if args.masklower:
             seq = seq.translate(_LOWER_TO_N)
         prefixes[name] = GCModel.prefix(seq)
-        frags += [(name, s, e) for s, e in region_fragments(aln, contig, start, end, args.mapqth)]
+        frags += [
+            (name, s, e)
+            for s, e in region_fragments(aln, contig, start, end, args.mapqth)
+        ]
     log.info("%d regions, %d fragments", len(prefixes), len(frags))
 
     try:

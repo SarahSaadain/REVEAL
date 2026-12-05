@@ -33,7 +33,9 @@ log = logging.getLogger(__name__)
 
 
 def main():
-    logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
+    )
 
     parser = argparse.ArgumentParser(
         description="Convert a BAM/SAM file to SO (sequence observation) format.",
@@ -41,70 +43,121 @@ def main():
         epilog=__doc__,
     )
     parser.add_argument(
-        "--infile", required=True, type=Path, metavar="FILE",
+        "--infile",
+        required=True,
+        type=Path,
+        metavar="FILE",
         help="Input BAM or SAM file path.",
     )
     parser.add_argument(
-        "--fasta", required=True, type=Path, metavar="FILE",
+        "--fasta",
+        required=True,
+        type=Path,
+        metavar="FILE",
         help="The FASTA file to which reads were mapped.",
     )
     parser.add_argument(
-        "--mapqth", type=int, default=5, metavar="N",
+        "--mapqth",
+        type=int,
+        default=5,
+        metavar="N",
         help="Mapping quality threshold; reads below this are treated as ambiguous (default: 5).",
     )
     parser.add_argument(
-        "--mc-snp", type=int, dest="mcsnp", default=5, metavar="N",
+        "--mc-snp",
+        type=int,
+        dest="mcsnp",
+        default=5,
+        metavar="N",
         help="Minimum count of SNPs (default: 5).",
     )
     parser.add_argument(
-        "--mf-snp", type=float, dest="mfsnp", default=0.1, metavar="F",
+        "--mf-snp",
+        type=float,
+        dest="mfsnp",
+        default=0.1,
+        metavar="F",
         help="Minimum frequency of SNPs (default: 0.1).",
     )
     parser.add_argument(
-        "--mc-indel", type=int, dest="mcindel", default=3, metavar="N",
+        "--mc-indel",
+        type=int,
+        dest="mcindel",
+        default=3,
+        metavar="N",
         help="Minimum count of indels (default: 3).",
     )
     parser.add_argument(
-        "--mf-indel", type=float, dest="mfindel", default=0.01, metavar="F",
+        "--mf-indel",
+        type=float,
+        dest="mfindel",
+        default=0.01,
+        metavar="F",
         help="Minimum frequency of indels (default: 0.01).",
     )
     parser.add_argument(
-        "--gc-correct", action="store_true", dest="gccorrect",
+        "--gc-correct",
+        action="store_true",
+        dest="gccorrect",
         help="Weight each read by the inverse of its sample's GC bias, learnt from the reads on the "
-             "single-copy genes (see GCModel). Coverage becomes fractional; SNP and indel counts stay unweighted.",
+        "single-copy genes (see GCModel). Coverage becomes fractional; SNP and indel counts stay unweighted.",
     )
     parser.add_argument(
-        "--scg-end", type=str, default="_scg", metavar="STR", dest="scgend",
+        "--scg-end",
+        type=str,
+        default="_scg",
+        metavar="STR",
+        dest="scgend",
         help="Suffix that identifies single-copy-gene entries, for --gc-correct (default: _scg).",
     )
     parser.add_argument(
-        "--gc-max-weight", type=float, default=5.0, metavar="W", dest="gcmaxweight",
+        "--gc-max-weight",
+        type=float,
+        default=5.0,
+        metavar="W",
+        dest="gcmaxweight",
         help="Upper limit of a read's GC weight (default: 5).",
     )
     parser.add_argument(
-        "--gc-model", type=Path, metavar="FILE", default=None, dest="gcmodel",
+        "--gc-model",
+        type=Path,
+        metavar="FILE",
+        default=None,
+        dest="gcmodel",
         help="TSV of the fitted GC model (default: <outfile>.gcmodel.tsv; not written when output goes to stdout).",
     )
     parser.add_argument(
-        "--gc-model-in", type=Path, metavar="FILE", default=None, dest="gcmodelin",
+        "--gc-model-in",
+        type=Path,
+        metavar="FILE",
+        default=None,
+        dest="gcmodelin",
         help="Apply this GC model (TSV from REVEAL gcmodel or an earlier --gc-correct run) instead of "
-             "fitting one on the SCG reads. It must come from the same sample. Implies --gc-correct.",
+        "fitting one on the SCG reads. It must come from the same sample. Implies --gc-correct.",
     )
     parser.add_argument(
-        "--outfile", "-o", type=Path, metavar="FILE", default=None,
+        "--outfile",
+        "-o",
+        type=Path,
+        metavar="FILE",
+        default=None,
         help="Output file in SO format; if omitted, output is written to stdout.",
     )
     parser.add_argument(
-        "--log-level", dest="loglevel", default="INFO",
+        "--log-level",
+        dest="loglevel",
+        default="INFO",
         choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
         help="Set the logging level (default: INFO).",
     )
-    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {__version__}"
+    )
 
     args = parser.parse_args()
     logging.getLogger().setLevel(args.loglevel)
 
-    #if no output file is provided, don't write log to screen, otherwise it will mess up the output
+    # if no output file is provided, don't write log to screen, otherwise it will mess up the output
     if args.outfile is None:
         logging.getLogger().setLevel("ERROR")
 
@@ -119,7 +172,7 @@ def main():
     builder = None
     seen_sequences = set()
 
-    mode = 'rb' if str(args.infile).lower().endswith('.bam') else 'r'
+    mode = "rb" if str(args.infile).lower().endswith(".bam") else "r"
     log.info("Processing file: %s with mode: %s", args.infile, mode)
 
     model = None
@@ -127,12 +180,17 @@ def main():
         if not args.gcmodelin.is_file():
             parser.error(f"File not found: {args.gcmodelin}")
         try:
-            model = GCModel.from_tsv(args.gcmodelin.read_text(), max_weight=args.gcmaxweight)
+            model = GCModel.from_tsv(
+                args.gcmodelin.read_text(), max_weight=args.gcmaxweight
+            )
         except (ValueError, IndexError) as e:
             parser.error(f"{args.gcmodelin}: {e}")
         log.info("GC model read from %s", args.gcmodelin)
         if model.skipped:
-            log.warning("GC model in %s has no supported bins; reads are not GC-corrected", args.gcmodelin)
+            log.warning(
+                "GC model in %s has no supported bins; reads are not GC-corrected",
+                args.gcmodelin,
+            )
             model = None
     elif args.gccorrect:
         scg_names = [n for n in reference_dict if n.endswith(args.scgend)]
@@ -142,7 +200,11 @@ def main():
         with pysam.AlignmentFile(str(args.infile), mode) as fh:
             frags = []
             for read in fh:
-                if usable_read(read) and read.reference_name in scg_pre and read.mapping_quality >= args.mapqth:
+                if (
+                    usable_read(read)
+                    and read.reference_name in scg_pre
+                    and read.mapping_quality >= args.mapqth
+                ):
                     st, en, count = fragment_span(read)
                     if count:
                         frags.append((read.reference_name, st, en))
@@ -152,15 +214,22 @@ def main():
             log.error(str(e))
             raise SystemExit(1)
         (log.warning if model.skipped else log.info)(model.summary())
-        gc_out = args.gcmodel or (Path(f"{args.outfile}.gcmodel.tsv") if args.outfile else None)
+        gc_out = args.gcmodel or (
+            Path(f"{args.outfile}.gcmodel.tsv") if args.outfile else None
+        )
         if gc_out:
             gc_out.write_text(model.to_tsv())
         if model.skipped:
             model = None  # too few SCG reads: run uncorrected
 
     with Writer(str(args.outfile) if args.outfile else None) as writer:
-        gcreads = defaultdict(lambda: [0, 0.0, 0])  # seqname -> reads, summed weight, reads outside SCG GC support
-        pre_name, pre = None, None  # prefix of the current reference only; reads come sorted by reference
+        gcreads = defaultdict(
+            lambda: [0, 0.0, 0]
+        )  # seqname -> reads, summed weight, reads outside SCG GC support
+        pre_name, pre = (
+            None,
+            None,
+        )  # prefix of the current reference only; reads come sorted by reference
         with pysam.AlignmentFile(str(args.infile), mode) as samfile:
             for read in samfile:
                 if not usable_read(read):
@@ -170,12 +239,20 @@ def main():
                 pos = read.reference_start  # 0-based
                 mapq = read.mapping_quality if read.mapping_quality is not None else 0
                 cigar = read.cigarstring
-                read_sequence = read.query_sequence.upper() if read.query_sequence is not None else ''
+                read_sequence = (
+                    read.query_sequence.upper()
+                    if read.query_sequence is not None
+                    else ""
+                )
 
                 if ref_name not in reference_dict:
-                    parser.error(f"read maps to {ref_name}, which is not in {args.fasta}")
+                    parser.error(
+                        f"read maps to {ref_name}, which is not in {args.fasta}"
+                    )
                 if builder is None:
-                    builder = SeqBuilder(reference_dict[ref_name], ref_name, args.mapqth)
+                    builder = SeqBuilder(
+                        reference_dict[ref_name], ref_name, args.mapqth
+                    )
 
                 if ref_name != builder.seqname:
                     seq_entry = builder.toSeqEntry(
@@ -187,30 +264,42 @@ def main():
                     writer.write(str(seq_entry))
                     seen_sequences.add(builder.seqname)
                     if ref_name in seen_sequences:
-                        parser.error(f"{args.infile} is not sorted by reference ({ref_name} appears in several blocks); sort it first")
-                    builder = SeqBuilder(reference_dict[ref_name], ref_name, args.mapqth)
+                        parser.error(
+                            f"{args.infile} is not sorted by reference ({ref_name} appears in several blocks); sort it first"
+                        )
+                    builder = SeqBuilder(
+                        reference_dict[ref_name], ref_name, args.mapqth
+                    )
 
                 weight = 1.0
                 if model is not None:
                     if ref_name != pre_name:
-                        pre_name, pre = ref_name, GCModel.prefix(reference_dict[ref_name])
+                        pre_name, pre = (
+                            ref_name,
+                            GCModel.prefix(reference_dict[ref_name]),
+                        )
                     st, en, _ = fragment_span(read)
                     gcv = GCModel.span_gc(pre, st, en)
                     weight = model.weight(gcv)
                     r = gcreads[ref_name]
-                    r[0] += 1; r[1] += weight; r[2] += 0 if model.in_support(gcv) else 1
+                    r[0] += 1
+                    r[1] += weight
+                    r[2] += 0 if model.in_support(gcv) else 1
                 builder.add_read(pos, cigar, mapq, read_sequence, weight)
 
-
         if builder is not None:
-            seq_entry = builder.toSeqEntry(args.mcsnp, args.mfsnp, args.mcindel, args.mfindel)
+            seq_entry = builder.toSeqEntry(
+                args.mcsnp, args.mfsnp, args.mcindel, args.mfindel
+            )
             writer.write(str(seq_entry))
             seen_sequences.add(seq_entry.seqname)
 
         for ref_name, ref_sequence in reference_dict.items():
             if ref_name not in seen_sequences:
                 empty_builder = SeqBuilder(ref_sequence, ref_name, args.mapqth)
-                empty_entry = empty_builder.toSeqEntry(args.mcsnp, args.mfsnp, args.mcindel, args.mfindel)
+                empty_entry = empty_builder.toSeqEntry(
+                    args.mcsnp, args.mfsnp, args.mcindel, args.mfindel
+                )
                 writer.write(str(empty_entry))
 
         # per sequence: how much of its coverage rests on GC where the SCGs give no support
@@ -218,7 +307,9 @@ def main():
             rows = ["seqid\treads\tmean_weight\tfrac_outside_scg_gc"]
             for name in reference_dict:
                 n, w, out = gcreads.get(name, (0, 0.0, 0))
-                rows.append(f"{name}\t{n}\t{w / n if n else 1.0:.4f}\t{out / n if n else 0.0:.4f}")
+                rows.append(
+                    f"{name}\t{n}\t{w / n if n else 1.0:.4f}\t{out / n if n else 0.0:.4f}"
+                )
             Path(f"{args.outfile}.gcreads.tsv").write_text("\n".join(rows) + "\n")
 
 

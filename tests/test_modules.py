@@ -1,21 +1,21 @@
 import gzip
 from io import StringIO
+from pathlib import Path
 
 import numpy as np
-from pathlib import Path
 import pytest
 
 from modules import (
+    SNP,
     GCModel,
-    fragment_span,
     Indel,
     NormFactor,
     PlotableFormater,
     SeqBuilder,
     SeqEntry,
     SeqEntryReader,
-    SNP,
     Writer,
+    fragment_span,
     isssnp,
     load_bed,
     load_fasta,
@@ -86,13 +86,18 @@ def test_window_median_low_depth_not_stuck_on_integers():
     assert window_median(cov, 0) == np.median(cov)  # --window 0 = old median
     assert abs(window_median(cov, 250) - 2.5) < 0.1
 
-    ses = [SeqEntry("a_scg", list(cov), [], [], []), SeqEntry("b_scg", list(cov), [], [], [])]
+    ses = [
+        SeqEntry("a_scg", list(cov), [], [], []),
+        SeqEntry("b_scg", list(cov), [], [], []),
+    ]
     assert NormFactor.computeNormStats(ses, 100, 0)[0] == 2
     assert abs(NormFactor.computeNormStats(ses, 100, 250)[0] - 2.5) < 0.1
 
 
 def test_window_median_edges():
-    assert window_median([0, 1, 1, 4], 250) == 1.5  # shorter than one window: plain mean
+    assert (
+        window_median([0, 1, 1, 4], 250) == 1.5
+    )  # shorter than one window: plain mean
     # window means 1 and 6.5; the last window [1] is shorter than half a window and dropped
     assert window_median([0, 0, 2, 2, 4, 4, 9, 9, 1], 4) == 3.75
     # last window [1, 1] is half a window and kept: median of [1, 6.5, 1]
@@ -360,8 +365,12 @@ def test_convert_to_portable():
     se.indellist.append(Indel("t", "del", 300, 10, 20))
     dele = PlotableFormater.prepareIndelForPrint(se, "tamtam", {})
     assert len(dele) == 1
-    assert dele[0][3] == "300"  # conversion of 300 -> 300 (first coordinate before deletion, 1-based)
-    assert dele[0][4] == "311"  # conversion of 310 -> 311 (first coordinate after deletion, 1-based)
+    assert (
+        dele[0][3] == "300"
+    )  # conversion of 300 -> 300 (first coordinate before deletion, 1-based)
+    assert (
+        dele[0][4] == "311"
+    )  # conversion of 310 -> 311 (first coordinate after deletion, 1-based)
 
     cov = PlotableFormater.prepareCoveragForPrint("hans", [20, 30], "sepp", "cov")
     assert len(cov) == 4
@@ -518,7 +527,9 @@ def _file_factor(path):
 def test_getNormalizationFactor_reads_scgs_from_file(tmp_path):
     se1 = SeqEntry("contig1_scg", [10.0] * 10, [1.0] * 10, [], [])
     se2 = SeqEntry("contig2_scg", [2.0] * 10, [1.0] * 10, [], [])
-    se3 = SeqEntry("contig3", [100.0] * 10, [1.0] * 10, [], [])  # not a SCG, must be ignored
+    se3 = SeqEntry(
+        "contig3", [100.0] * 10, [1.0] * 10, [], []
+    )  # not a SCG, must be ignored
     content = "\n".join(str(se) for se in (se1, se2, se3)) + "\n"
     p = tmp_path / "in.so"
     p.write_text(content)
@@ -554,9 +565,15 @@ def test_applyMask_masks_ymax_and_localmask_without_mutating_inputs():
     cov = [5, 10, 3, 20]
     ambcov = [1, 2, 3, 4]
     localmask = {1: True}
-    cov_before, ambcov_before, localmask_before = list(cov), list(ambcov), dict(localmask)
+    cov_before, ambcov_before, localmask_before = (
+        list(cov),
+        list(ambcov),
+        dict(localmask),
+    )
 
-    new_cov, new_ambcov, mcov, mask = PlotableFormater.applyMask(cov, ambcov, localmask, ymax=15)
+    new_cov, new_ambcov, mcov, mask = PlotableFormater.applyMask(
+        cov, ambcov, localmask, ymax=15
+    )
 
     assert new_cov == [5, 0, 3, 0]
     assert new_ambcov == [1, 0, 3, 0]
@@ -583,17 +600,27 @@ def test_prepareForPrint_does_not_mutate_se_or_tomask():
 def test_pivot_to_wide_zero_cn_min():
     """cn_min == 0 must give NaN log2FC, not ZeroDivisionError (object dtype too)."""
     import pandas as pd
+
     from compare_covstats import pivot_to_wide
 
     rows = []
     for seqid, covs in [("s1", ["0.0", "3.0"]), ("s2", ["2.0", "4.0"])]:
         for sample, cov in zip(("A", "B"), covs):
-            rows.append({
-                "seqid": seqid, "sampleid": sample, "seq_len": 100,
-                "median_cov": cov, "mad_cov": 1.0, "cv_cov": 0.3,
-                "max_cov": 5.0, "breadth_cov": 0.9, "n_snps": 1,
-                "snp_density": 1.0, "median_alt": 1.0,
-            })
+            rows.append(
+                {
+                    "seqid": seqid,
+                    "sampleid": sample,
+                    "seq_len": 100,
+                    "median_cov": cov,
+                    "mad_cov": 1.0,
+                    "cv_cov": 0.3,
+                    "max_cov": 5.0,
+                    "breadth_cov": 0.9,
+                    "n_snps": 1,
+                    "snp_density": 1.0,
+                    "median_alt": 1.0,
+                }
+            )
     long_df = pd.DataFrame(rows)
     long_df["median_cov"] = long_df["median_cov"].astype(object)
 
@@ -608,12 +635,23 @@ def test_pivot_to_wide_zero_cn_min():
 def test_covstats_breadth_and_missing_column():
     """breadth_cov = fraction of positions covered; older files without it still pivot."""
     import pandas as pd
+
     from compare_covstats import pivot_to_wide
 
     rows = [
-        {"seqid": "s1", "sampleid": s, "seq_len": 10, "median_cov": 2.0,
-         "mad_cov": 0.0, "cv_cov": 0.0, "max_cov": 2.0, "breadth_cov": b,
-         "n_snps": 1, "snp_density": 1.0, "median_alt": 1.0}
+        {
+            "seqid": "s1",
+            "sampleid": s,
+            "seq_len": 10,
+            "median_cov": 2.0,
+            "mad_cov": 0.0,
+            "cv_cov": 0.0,
+            "max_cov": 2.0,
+            "breadth_cov": b,
+            "n_snps": 1,
+            "snp_density": 1.0,
+            "median_alt": 1.0,
+        }
         for s, b in (("A", 1.0), ("B", 0.5))
     ]
     long_df = pd.DataFrame(rows)
@@ -631,22 +669,29 @@ def test_covstats_breadth_and_missing_column():
 def test_add_flags_gainloss():
     """Whole-sequence gain/loss: 0 -> n is invisible to CN_FC (NaN log2FC) and to CN_ABS below its threshold."""
     import pandas as pd
+
     from compare_covstats import add_flags
 
-    wide = pd.DataFrame({
-        "seqid":     ["absent", "present_both", "low_gain"],
-        "cn_min":    [0.0, 2.0, 0.0],
-        "cn_max":    [2.0, 4.0, 0.5],
-        "cn_abs":    [2.0, 2.0, 0.5],
-        "cn_log2fc": [np.nan, 1.0, np.nan],
-    })
+    wide = pd.DataFrame(
+        {
+            "seqid": ["absent", "present_both", "low_gain"],
+            "cn_min": [0.0, 2.0, 0.0],
+            "cn_max": [2.0, 4.0, 0.5],
+            "cn_abs": [2.0, 2.0, 0.5],
+            "cn_log2fc": [np.nan, 1.0, np.nan],
+        }
+    )
 
-    flagged = add_flags(wide, cn_fc_threshold=2, cn_abs_threshold=10, cn_gainloss_threshold=1)
+    flagged = add_flags(
+        wide, cn_fc_threshold=2, cn_abs_threshold=10, cn_gainloss_threshold=1
+    )
     by_seq = flagged.set_index("seqid")
 
     assert by_seq.loc["absent", "flag"] == "CN_GAINLOSS"
-    assert by_seq.loc["present_both", "flag"] == ""     # cn_min > 0, no gain/loss from zero
-    assert by_seq.loc["low_gain", "flag"] == ""         # cn_max below --cn-gainloss
+    assert (
+        by_seq.loc["present_both", "flag"] == ""
+    )  # cn_min > 0, no gain/loss from zero
+    assert by_seq.loc["low_gain", "flag"] == ""  # cn_max below --cn-gainloss
 
 
 def test_covstats_median_cov_uses_window(tmp_path):
@@ -662,21 +707,32 @@ def test_covstats_median_cov_uses_window(tmp_path):
 
 def test_depth_class_bounds():
     from modules import depth_class
-    assert depth_class(0.99) == "<1x" and depth_class(1) == "1-3x" and depth_class(3) == ">=3x"
+
+    assert (
+        depth_class(0.99) == "<1x"
+        and depth_class(1) == "1-3x"
+        and depth_class(3) == ">=3x"
+    )
 
 
 def test_norm_stats_returns_depth_and_zero_fraction():
-    ses = [SeqEntry(f"g{i}_scg", np.array([0.0, 2.0, 2.0, 2.0]), np.zeros(4), [], []) for i in range(3)]
+    ses = [
+        SeqEntry(f"g{i}_scg", np.array([0.0, 2.0, 2.0, 2.0]), np.zeros(4), [], [])
+        for i in range(3)
+    ]
     factor, n_scg, zero_frac = NormFactor.computeNormStats(ses, 0, 0)
     assert factor == 2 and n_scg == 3 and zero_frac == 0.25
 
 
 def test_covstats_bootstrap_interval(tmp_path):
     from so2covstats import compute_stats
+
     rng = np.random.default_rng(0)
     lines = []
     for i in range(5):
-        lines.append(f"g{i}_scg\tcov\t" + " ".join(str(v) for v in rng.poisson(1.0, 2000)))
+        lines.append(
+            f"g{i}_scg\tcov\t" + " ".join(str(v) for v in rng.poisson(1.0, 2000))
+        )
         lines.append(f"g{i}_scg\tambcov\t" + " ".join(["0"] * 2000))
     for name, n in (("te", 3000), ("short", 300)):
         lines.append(f"{name}\tcov\t" + " ".join(str(v) for v in rng.poisson(4.0, n)))
@@ -686,8 +742,10 @@ def test_covstats_bootstrap_interval(tmp_path):
     st = compute_stats(p, "s", 250, bootstrap=200).set_index("seqid")
     assert st.loc["te", "cn_lo"] < st.loc["te", "median_cov"] < st.loc["te", "cn_hi"]
     assert 3 < st.loc["te", "cn_lo"] and st.loc["te", "cn_hi"] < 5.5
-    assert np.isnan(st.loc["short", "cn_lo"])          # fewer than 3 windows
-    assert "cn_lo" not in compute_stats(p, "s", 250).columns  # off by default in the function
+    assert np.isnan(st.loc["short", "cn_lo"])  # fewer than 3 windows
+    assert (
+        "cn_lo" not in compute_stats(p, "s", 250).columns
+    )  # off by default in the function
 
 
 def test_computeNormalization_one_spiked_scg_does_not_move_factor():
@@ -698,13 +756,14 @@ def test_computeNormalization_one_spiked_scg_does_not_move_factor():
     bad = rng.poisson(5, 7000).astype(float)
     for w in rng.choice(28, 16, replace=False):
         s = w * 250 + int(rng.integers(0, 125))
-        bad[s:s + 125] = 2300
+        bad[s : s + 125] = 2300
     ses.append(SeqEntry("t", bad.tolist(), [], [], []))
     nf = NormFactor.computeNormStats(ses, 0, 250)[0]
     assert 4 < nf < 7
 
 
 # ---------------------------------------------------------------- GC correction
+
 
 def _mosaic(rng, gcs, block=200):
     """Random sequence built from blocks with the given GC fractions."""
@@ -747,11 +806,18 @@ def test_gcmodel_corrects_at_rich_feature():
     # SCG spans GC 0.25-0.70; feature is AT-rich and single copy. Depth rises steeply with GC,
     # as in the wolf: uncorrected the feature reads low, corrected it reads ~1.
     rng = np.random.default_rng(7)
-    seqs = {"gene_scg": _mosaic(rng, np.linspace(0.25, 0.70, 150)),
-            "feat": _mosaic(rng, [0.30] * 20)}
-    bias = lambda gc: min(1.0, 0.1 + 1.8 * max(gc - 0.2, 0))
+    seqs = {
+        "gene_scg": _mosaic(rng, np.linspace(0.25, 0.70, 150)),
+        "feat": _mosaic(rng, [0.30] * 20),
+    }
+
+    def bias(gc):
+        return min(1.0, 0.1 + 1.8 * max(gc - 0.2, 0))
+
     frags, pres = _simulate(rng, seqs, bias, 40000)
-    model = GCModel().fit({"gene_scg": pres["gene_scg"]}, [f for f in frags if f[0] == "gene_scg"])
+    model = GCModel().fit(
+        {"gene_scg": pres["gene_scg"]}, [f for f in frags if f[0] == "gene_scg"]
+    )
     raw = _median_ratio(seqs, frags, None)
     cor = _median_ratio(seqs, frags, model)
     assert raw < 0.6, raw
@@ -807,12 +873,31 @@ def test_seqbuilder_weight_scales_coverage_not_snp_frequency():
 
 def test_fragment_span_merged_and_pairs():
     from types import SimpleNamespace as R
-    single = R(is_paired=False, is_proper_pair=False, template_length=0, reference_start=10, reference_end=70)
+
+    single = R(
+        is_paired=False,
+        is_proper_pair=False,
+        template_length=0,
+        reference_start=10,
+        reference_end=70,
+    )
     assert fragment_span(single) == (10, 70, True)
-    left = R(is_paired=True, is_proper_pair=True, template_length=300, reference_start=100,
-             reference_end=250, next_reference_start=250)
-    right = R(is_paired=True, is_proper_pair=True, template_length=-300, reference_start=250,
-              reference_end=400, next_reference_start=100)
+    left = R(
+        is_paired=True,
+        is_proper_pair=True,
+        template_length=300,
+        reference_start=100,
+        reference_end=250,
+        next_reference_start=250,
+    )
+    right = R(
+        is_paired=True,
+        is_proper_pair=True,
+        template_length=-300,
+        reference_start=250,
+        reference_end=400,
+        next_reference_start=100,
+    )
     assert fragment_span(left) == (100, 400, True)
     assert fragment_span(right) == (100, 400, False)
 
@@ -821,9 +906,15 @@ def test_gcmodel_ignores_multicopy_stretch_in_an_scg():
     # one SCG carries a 400 bp stretch with 40x the reads (as 16541at33554 in dog); without
     # masking its GC bin would dominate. With masking, no-bias weights stay near 1.
     rng = np.random.default_rng(11)
-    seqs = {"a_scg": _mosaic(rng, np.linspace(0.30, 0.65, 100)), "b_scg": _mosaic(rng, [0.50] * 30)}
+    seqs = {
+        "a_scg": _mosaic(rng, np.linspace(0.30, 0.65, 100)),
+        "b_scg": _mosaic(rng, [0.50] * 30),
+    }
     frags, pres = _simulate(rng, seqs, lambda gc: 1.0, 20000)
-    frags += [("b_scg", int(s), int(s) + 60) for s in rng.integers(2000, 2340, 40 * 400 // 60 * 30)]
+    frags += [
+        ("b_scg", int(s), int(s) + 60)
+        for s in rng.integers(2000, 2340, 40 * 400 // 60 * 30)
+    ]
     model = GCModel().fit(pres, frags)
     assert model.n_masked_fragments > 5000
     w = [model.weight(g) for g in (0.35, 0.45, 0.50, 0.55, 0.62)]
@@ -843,7 +934,11 @@ def test_gcmodel_smoothing_keeps_unbiased_edge_near_one():
     # GC-rich SCGs (as human BUSCO genes) with a thin AT-rich tail; unbiased reads. Independent
     # bins swing at the thin edge (weights off by > 0.15); the smoothed curve stays within 0.1.
     rng = np.random.default_rng(27)
-    seqs = {"gene_scg": _mosaic(rng, list(np.linspace(0.50, 0.72, 140)) + [0.36] * 2 + [0.42] * 2)}
+    seqs = {
+        "gene_scg": _mosaic(
+            rng, list(np.linspace(0.50, 0.72, 140)) + [0.36] * 2 + [0.42] * 2
+        )
+    }
     frags, pres = _simulate(rng, seqs, lambda gc: 1.0, 6000)
     gcs = (0.30, 0.34, 0.38, 0.42, 0.60)
     raw = GCModel(bandwidth=0.001, min_expected=10, min_fragments=1000).fit(pres, frags)
@@ -867,22 +962,35 @@ def test_gcmodel_tsv_round_trip_keeps_weights():
 def test_gcmodel_command_fits_regions_and_bam2so_applies_it(tmp_path):
     # genome of two chromosomes; reads only kept with GC-dependent probability. gcmodel learns the
     # curve from a BED region; bam2so --gc-model-in applies it to a library of the same sample.
-    import subprocess, sys
+    import subprocess
+    import sys
+
     pysam = pytest.importorskip("pysam")
     rng = np.random.default_rng(19)
-    genome = {"chr1": _mosaic(rng, np.linspace(0.25, 0.65, 200)), "chr2": _mosaic(rng, [0.30] * 30)}
+    genome = {
+        "chr1": _mosaic(rng, np.linspace(0.25, 0.65, 200)),
+        "chr2": _mosaic(rng, [0.30] * 30),
+    }
     fa = tmp_path / "g.fa"
     fa.write_text("".join(f">{k}\n{v}\n" for k, v in genome.items()))
     pysam.faidx(str(fa))
-    frags, _ = _simulate(rng, genome, lambda gc: min(1.0, 0.1 + 1.8 * max(gc - 0.2, 0)), 30000)
-    hdr = {"HD": {"VN": "1.6", "SO": "coordinate"},
-           "SQ": [{"SN": k, "LN": len(v)} for k, v in genome.items()]}
+    frags, _ = _simulate(
+        rng, genome, lambda gc: min(1.0, 0.1 + 1.8 * max(gc - 0.2, 0)), 30000
+    )
+    hdr = {
+        "HD": {"VN": "1.6", "SO": "coordinate"},
+        "SQ": [{"SN": k, "LN": len(v)} for k, v in genome.items()],
+    }
     unsorted = tmp_path / "u.bam"
     with pysam.AlignmentFile(str(unsorted), "wb", header=hdr) as out:
         for i, (k, st, en) in enumerate(sorted(frags, key=lambda f: (f[0], f[1]))):
             a = pysam.AlignedSegment(out.header)
             a.query_name, a.reference_name, a.reference_start = f"r{i}", k, st
-            a.query_sequence, a.cigarstring, a.mapping_quality = genome[k][st:en], f"{en - st}M", 60
+            a.query_sequence, a.cigarstring, a.mapping_quality = (
+                genome[k][st:en],
+                f"{en - st}M",
+                60,
+            )
             a.query_qualities = pysam.qualitystring_to_array("I" * (en - st))
             out.write(a)
     bam = tmp_path / "s.bam"
@@ -892,20 +1000,50 @@ def test_gcmodel_command_fits_regions_and_bam2so_applies_it(tmp_path):
     bed.write_text(f"chr1\t0\t{len(genome['chr1'])}\n")
     src = Path(__file__).resolve().parent.parent / "src"
     tsv = tmp_path / "m.tsv"
-    subprocess.run([sys.executable, str(src / "gcmodel.py"), "--infile", str(bam), "--fasta", str(fa),
-                    "--bed", str(bed), "--outfile", str(tsv)], check=True)
+    subprocess.run(
+        [
+            sys.executable,
+            str(src / "gcmodel.py"),
+            "--infile",
+            str(bam),
+            "--fasta",
+            str(fa),
+            "--bed",
+            str(bed),
+            "--outfile",
+            str(tsv),
+        ],
+        check=True,
+    )
     m = GCModel.from_tsv(tsv.read_text())
-    assert m.supported[int(0.30 / 0.02)] and m.weight(0.30) > 1.5  # AT-rich DNA under-covered
+    assert (
+        m.supported[int(0.30 / 0.02)] and m.weight(0.30) > 1.5
+    )  # AT-rich DNA under-covered
     so = tmp_path / "s.so"
-    subprocess.run([sys.executable, str(src / "bam2so.py"), "--infile", str(bam), "--fasta", str(fa),
-                    "--gc-model-in", str(tsv), "--outfile", str(so)], check=True)
+    subprocess.run(
+        [
+            sys.executable,
+            str(src / "bam2so.py"),
+            "--infile",
+            str(bam),
+            "--fasta",
+            str(fa),
+            "--gc-model-in",
+            str(tsv),
+            "--outfile",
+            str(so),
+        ],
+        check=True,
+    )
     rows = (tmp_path / "s.so.gcreads.tsv").read_text().splitlines()[1:]
     w = {r.split("\t")[0]: float(r.split("\t")[2]) for r in rows}
     assert w["chr2"] > 1.5 and abs(w["chr1"] - 1) < 0.3, w
 
 
 def test_computeNormalization_most_scgs_at_zero_raises_clear_error():
-    ses = [SeqEntry("t", [0] * 1000, [], [], []) for _ in range(3)] + [SeqEntry("t", [5] * 1000, [], [], [])]
+    ses = [SeqEntry("t", [0] * 1000, [], [], []) for _ in range(3)] + [
+        SeqEntry("t", [5] * 1000, [], [], [])
+    ]
     with pytest.raises(Exception, match="Insufficient coverage"):
         NormFactor.computeNormStats(ses, 0, 250)[0]
 
@@ -917,25 +1055,56 @@ def test_gcmodel_from_tsv_rejects_garbage():
 
 
 def test_bam2so_gc_model_in_skipped_model_runs_uncorrected(tmp_path):
-    import subprocess, sys
-    pysam = pytest.importorskip("pysam")
+    import subprocess
+    import sys
+
+    pytest.importorskip("pysam")
     fa = tmp_path / "g.fa"
     fa.write_text(">chr1\n" + "ACGT" * 100 + "\n")
     sam = tmp_path / "s.sam"
-    sam.write_text("@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:400\n"
-                   "r1\t0\tchr1\t1\t60\t50M\t*\t0\t0\t" + "ACGT" * 12 + "AC\t" + "I" * 50 + "\n")
+    sam.write_text(
+        "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:400\n"
+        "r1\t0\tchr1\t1\t60\t50M\t*\t0\t0\t" + "ACGT" * 12 + "AC\t" + "I" * 50 + "\n"
+    )
     tsv = tmp_path / "m.tsv"
-    tsv.write_text("gc_bin_start\tobserved\texpected\tfactor\tweight\tsupported\n"
-                   + "".join(f"{b * 0.02:.2f}\t0\t0.00\t1.0000\t1.0000\t0\n" for b in range(50)))
+    tsv.write_text(
+        "gc_bin_start\tobserved\texpected\tfactor\tweight\tsupported\n"
+        + "".join(f"{b * 0.02:.2f}\t0\t0.00\t1.0000\t1.0000\t0\n" for b in range(50))
+    )
     src = Path(__file__).resolve().parent.parent / "src"
     so = tmp_path / "s.so"
-    r = subprocess.run([sys.executable, str(src / "bam2so.py"), "--infile", str(sam), "--fasta", str(fa),
-                        "--gc-model-in", str(tsv), "--outfile", str(so)])
+    r = subprocess.run(
+        [
+            sys.executable,
+            str(src / "bam2so.py"),
+            "--infile",
+            str(sam),
+            "--fasta",
+            str(fa),
+            "--gc-model-in",
+            str(tsv),
+            "--outfile",
+            str(so),
+        ]
+    )
     assert r.returncode == 0 and so.exists()
     bad = tmp_path / "bad.tsv"
     bad.write_text("")
-    r = subprocess.run([sys.executable, str(src / "bam2so.py"), "--infile", str(sam), "--fasta", str(fa),
-                        "--gc-model-in", str(bad), "--outfile", str(so)], capture_output=True)
+    r = subprocess.run(
+        [
+            sys.executable,
+            str(src / "bam2so.py"),
+            "--infile",
+            str(sam),
+            "--fasta",
+            str(fa),
+            "--gc-model-in",
+            str(bad),
+            "--outfile",
+            str(so),
+        ],
+        capture_output=True,
+    )
     assert r.returncode == 2
 
 
@@ -949,10 +1118,23 @@ def _write_scg_so(path, depths, n=3000, seed=0):
 
 
 def _normalize(so, out, *extra):
-    import subprocess, sys
+    import subprocess
+    import sys
+
     src = Path(__file__).resolve().parent.parent / "src"
-    return subprocess.run([sys.executable, str(src / "normalize-so.py"), "--so", str(so), "-o", str(out), *extra],
-                          capture_output=True, text=True)
+    return subprocess.run(
+        [
+            sys.executable,
+            str(src / "normalize-so.py"),
+            "--so",
+            str(so),
+            "-o",
+            str(out),
+            *extra,
+        ],
+        capture_output=True,
+        text=True,
+    )
 
 
 def test_normalize_rejects_near_empty_sample_but_writes_report(tmp_path):
@@ -980,6 +1162,7 @@ def test_normalize_writes_scg_spread_and_cv(tmp_path):
 
 # ---- audit fixes -------------------------------------------------------------------------------
 
+
 def test_seqbuilder_hard_clip_does_not_shift_read_bases():
     # H is not in the read sequence: 5H10M must read bases 0.. of the sequence, not crash or shift
     ref = "ACGTACGTAC" * 3
@@ -994,7 +1177,9 @@ def test_seqbuilder_lowercase_reference_is_not_all_snps_after_upper():
     sb = SeqBuilder(("ACGTACGTAC" * 3).lower(), "x", 5)
     for _ in range(6):
         sb.add_read(0, "10M", 60, "ACGTACGTAC")
-    assert len(sb.toSeqEntry(2, 0.1, 3, 0.01).snplist) == 10  # why bam2so must upper-case
+    assert (
+        len(sb.toSeqEntry(2, 0.1, 3, 0.01).snplist) == 10
+    )  # why bam2so must upper-case
     sb = SeqBuilder("ACGTACGTAC" * 3, "x", 5)
     for _ in range(6):
         sb.add_read(0, "10M", 60, "ACGTACGTAC")
@@ -1009,26 +1194,46 @@ def test_seqentryreader_ignores_blank_lines():
 
 def test_writer_keeps_no_file_after_a_failure(tmp_path):
     p = tmp_path / "o.so"
-    with pytest.raises(RuntimeError):
-        with Writer(str(p)) as w:
-            w.write("partial")
-            raise RuntimeError
+    with pytest.raises(RuntimeError), Writer(str(p)) as w:
+        w.write("partial")
+        raise RuntimeError
     assert not p.exists() and not (tmp_path / "o.so.tmp").exists()
 
 
 def _run(script, *args):
-    import subprocess, sys
+    import subprocess
+    import sys
+
     src = Path(__file__).resolve().parent.parent / "src"
-    return subprocess.run([sys.executable, str(src / script), *map(str, args)], capture_output=True, text=True)
+    return subprocess.run(
+        [sys.executable, str(src / script), *map(str, args)],
+        capture_output=True,
+        text=True,
+    )
 
 
 def test_normalize_ignores_exclude_quantile(tmp_path):
     so = tmp_path / "in.so"
-    so.write_text("".join(str(SeqEntry(n, [4.0] * 300, [0.0] * 300, [], [])) + "\n" for n in ("a_scg", "b_scg", "te")))
+    so.write_text(
+        "".join(
+            str(SeqEntry(n, [4.0] * 300, [0.0] * 300, [], [])) + "\n"
+            for n in ("a_scg", "b_scg", "te")
+        )
+    )
     outs = []
     for q in ("5", "45"):
         out = tmp_path / f"o{q}.so"
-        r = _run("normalize-so.py", "--so", so, "--end-distance", 0, "--exclude-quantile", q, "--outfile", out)
+        r = _run(
+            "normalize-so.py",
+            "--so",
+            so,
+            "--end-distance",
+            0,
+            "--exclude-quantile",
+            q,
+            "--outfile",
+            out,
+        )
         assert r.returncode == 0, r.stderr
         outs.append(out.read_text())
     assert outs[0] == outs[1]
@@ -1038,9 +1243,17 @@ def test_bam2so_rejects_unsorted_input_and_leaves_no_output(tmp_path):
     pytest.importorskip("pysam")
     fa = tmp_path / "g.fa"
     fa.write_text(">c1\n" + "ACGT" * 50 + "\n>c2\n" + "ACGT" * 50 + "\n")
-    rd = lambda n, c: f"{n}\t0\t{c}\t1\t60\t8M\t*\t0\t0\tACGTACGT\t" + "I" * 8 + "\n"
+
+    def rd(n, c):
+        return f"{n}\t0\t{c}\t1\t60\t8M\t*\t0\t0\tACGTACGT\t" + "I" * 8 + "\n"
+
     sam = tmp_path / "s.sam"
-    sam.write_text("@HD\tVN:1.6\n@SQ\tSN:c1\tLN:200\n@SQ\tSN:c2\tLN:200\n" + rd("r1", "c1") + rd("r2", "c2") + rd("r3", "c1"))
+    sam.write_text(
+        "@HD\tVN:1.6\n@SQ\tSN:c1\tLN:200\n@SQ\tSN:c2\tLN:200\n"
+        + rd("r1", "c1")
+        + rd("r2", "c2")
+        + rd("r3", "c1")
+    )
     out = tmp_path / "s.so"
     r = _run("bam2so.py", "--infile", sam, "--fasta", fa, "--outfile", out)
     assert r.returncode != 0 and "not sorted" in r.stderr
@@ -1052,16 +1265,28 @@ def test_bam2so_soft_masked_reference_and_hard_clip(tmp_path):
     fa = tmp_path / "g.fa"
     fa.write_text(">c1\n" + ("acgt" * 10) + "\n")
     sam = tmp_path / "s.sam"
-    sam.write_text("@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:c1\tLN:40\n" + "".join(
-        f"r{i}\t0\tc1\t1\t60\t{c}\t*\t0\t0\tACGTACGT\t" + "I" * 8 + "\n" for i, c in enumerate(["8M"] * 5 + ["4H8M"] * 5)))
+    sam.write_text(
+        "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:c1\tLN:40\n"
+        + "".join(
+            f"r{i}\t0\tc1\t1\t60\t{c}\t*\t0\t0\tACGTACGT\t" + "I" * 8 + "\n"
+            for i, c in enumerate(["8M"] * 5 + ["4H8M"] * 5)
+        )
+    )
     out = tmp_path / "s.so"
-    r = _run("bam2so.py", "--infile", sam, "--fasta", fa, "--mc-snp", 2, "--outfile", out)
+    r = _run(
+        "bam2so.py", "--infile", sam, "--fasta", fa, "--mc-snp", 2, "--outfile", out
+    )
     assert r.returncode == 0, r.stderr
-    assert [l for l in out.read_text().splitlines() if "\tsnp\t" in l] == []
+    assert [ln for ln in out.read_text().splitlines() if "\tsnp\t" in ln] == []
 
 
 def test_so2plotable_name_clash_is_an_error(tmp_path):
     so = tmp_path / "in.so"
-    so.write_text("".join(str(SeqEntry(n, [1.0] * 5, [0.0] * 5, [], [])) + "\n" for n in ("TE:1", "TE/1")))
+    so.write_text(
+        "".join(
+            str(SeqEntry(n, [1.0] * 5, [0.0] * 5, [], [])) + "\n"
+            for n in ("TE:1", "TE/1")
+        )
+    )
     r = _run("so2plotable.py", "--so", so, "--outdir", tmp_path / "pl")
     assert r.returncode != 0 and "both map to" in r.stderr

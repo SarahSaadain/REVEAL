@@ -42,9 +42,9 @@ import contextlib
 import logging
 import subprocess
 import sys
+import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-import tempfile
 
 log = logging.getLogger(__name__)
 
@@ -57,7 +57,12 @@ def find_plotables(folder: Path) -> dict[str, Path]:
 R_SCRIPT = Path(__file__).parent / "visualize-plotable.R"
 
 
-def run_rscript(input_path: Path, output_path: Path, extra_args: list[str] | None = None, capture: bool = False):
+def run_rscript(
+    input_path: Path,
+    output_path: Path,
+    extra_args: list[str] | None = None,
+    capture: bool = False,
+):
     """Call the R script with input and output paths, and optional extra flags."""
     cmd = ["Rscript", str(R_SCRIPT), str(input_path), str(output_path)]
     if extra_args:
@@ -65,7 +70,9 @@ def run_rscript(input_path: Path, output_path: Path, extra_args: list[str] | Non
     log.info("Running: %s", " ".join(cmd))
     result = subprocess.run(cmd, capture_output=capture)
     if result.returncode != 0:
-        log.warning("Rscript exited with code %d for %s", result.returncode, input_path.name)
+        log.warning(
+            "Rscript exited with code %d for %s", result.returncode, input_path.name
+        )
         if capture and result.stderr:
             log.warning("stderr: %s", result.stderr.decode(errors="replace").strip())
 
@@ -90,14 +97,20 @@ def single_file_mode(file: Path, output: Path, extra_args: list[str] | None = No
     log.info("Done.")
 
 
-def multi_file_mode(files: list[Path], output: Path, extra_args: list[str] | None = None,
-                    merged_dir: Path | None = None):
+def multi_file_mode(
+    files: list[Path],
+    output: Path,
+    extra_args: list[str] | None = None,
+    merged_dir: Path | None = None,
+):
     """Merge specific .plotable files (same seqid, one per individual) and plot the merged result."""
     output.mkdir(parents=True, exist_ok=True)
 
     name = files[0].name
     if any(f.name != name for f in files[1:]):
-        log.warning("Input files have different names — using '%s' as output stem.", name)
+        log.warning(
+            "Input files have different names — using '%s' as output stem.", name
+        )
 
     log.info("Merging %d file(s) for '%s'", len(files), name)
 
@@ -118,7 +131,9 @@ def multi_file_mode(files: list[Path], output: Path, extra_args: list[str] | Non
     log.info("Done.")
 
 
-def single_folder_mode(folder: Path, output: Path, extra_args: list[str] | None = None, threads: int = 1):
+def single_folder_mode(
+    folder: Path, output: Path, extra_args: list[str] | None = None, threads: int = 1
+):
     """Plot each .plotable file in folder independently."""
     output.mkdir(parents=True, exist_ok=True)
     plotables = find_plotables(folder)
@@ -127,7 +142,12 @@ def single_folder_mode(folder: Path, output: Path, extra_args: list[str] | None 
         log.error("No .plotable files found in %s", folder)
         sys.exit(1)
 
-    log.info("Found %d .plotable file(s) in %s using %d thread(s)", len(plotables), folder, threads)
+    log.info(
+        "Found %d .plotable file(s) in %s using %d thread(s)",
+        len(plotables),
+        folder,
+        threads,
+    )
     capture = threads > 1
 
     def _plot(item):
@@ -137,7 +157,9 @@ def single_folder_mode(folder: Path, output: Path, extra_args: list[str] | None 
         run_rscript(src_path, out_path, extra_args, capture=capture)
 
     with ThreadPoolExecutor(max_workers=threads) as pool:
-        futures = {pool.submit(_plot, item): item[0] for item in sorted(plotables.items())}
+        futures = {
+            pool.submit(_plot, item): item[0] for item in sorted(plotables.items())
+        }
         for fut in as_completed(futures):
             exc = fut.exception()
             if exc:
@@ -146,8 +168,13 @@ def single_folder_mode(folder: Path, output: Path, extra_args: list[str] | None 
     log.info("Done.")
 
 
-def multi_folder_mode(folders: list[Path], output: Path, extra_args: list[str] | None = None, threads: int = 1,
-                      merged_dir: Path | None = None):
+def multi_folder_mode(
+    folders: list[Path],
+    output: Path,
+    extra_args: list[str] | None = None,
+    threads: int = 1,
+    merged_dir: Path | None = None,
+):
     """Merge same-named .plotable files across folders and plot each merged file."""
     output.mkdir(parents=True, exist_ok=True)
 
@@ -163,11 +190,18 @@ def multi_folder_mode(folders: list[Path], output: Path, extra_args: list[str] |
     n_folders = len(folders)
     for name, paths in sorted(all_names.items()):
         if len(paths) < n_folders:
-            log.warning("'%s' missing from %d folder(s) — will merge available copies only.",
-                        name, n_folders - len(paths))
+            log.warning(
+                "'%s' missing from %d folder(s) — will merge available copies only.",
+                name,
+                n_folders - len(paths),
+            )
 
-    log.info("Found %d unique .plotable file name(s) across %d folder(s) using %d thread(s).",
-             len(all_names), n_folders, threads)
+    log.info(
+        "Found %d unique .plotable file name(s) across %d folder(s) using %d thread(s).",
+        len(all_names),
+        n_folders,
+        threads,
+    )
     capture = threads > 1
 
     if merged_dir is not None:
@@ -190,7 +224,10 @@ def multi_folder_mode(folders: list[Path], output: Path, extra_args: list[str] |
             run_rscript(merged_file, out_path, extra_args, capture=capture)
 
         with ThreadPoolExecutor(max_workers=threads) as pool:
-            futures = {pool.submit(_merge_and_plot, item): item[0] for item in sorted(all_names.items())}
+            futures = {
+                pool.submit(_merge_and_plot, item): item[0]
+                for item in sorted(all_names.items())
+            }
             for fut in as_completed(futures):
                 exc = fut.exception()
                 if exc:
@@ -199,7 +236,9 @@ def multi_folder_mode(folders: list[Path], output: Path, extra_args: list[str] |
     log.info("Done.")
 
 
-def build_extra_args(log_value: str | None, ymax: float | None, stats: list[Path] | None = None) -> list[str]:
+def build_extra_args(
+    log_value: str | None, ymax: float | None, stats: list[Path] | None = None
+) -> list[str]:
     """Convert Python CLI args to R script flag strings."""
     extra: list[str] = []
     if stats:
@@ -212,7 +251,9 @@ def build_extra_args(log_value: str | None, ymax: float | None, stats: list[Path
 
 
 def main():
-    logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
+    )
 
     parser = argparse.ArgumentParser(
         description="Run visualize-plotable.R on .plotable files.",
@@ -249,7 +290,8 @@ def main():
     )
 
     parser.add_argument(
-        "--outdir", "-o",
+        "--outdir",
+        "-o",
         type=Path,
         metavar="DIR",
         default=None,
@@ -272,7 +314,8 @@ def main():
     )
 
     parser.add_argument(
-        "--threads", "-j",
+        "--threads",
+        "-j",
         type=int,
         default=1,
         metavar="N",
@@ -281,9 +324,9 @@ def main():
 
     parser.add_argument(
         "--log",
-        nargs="?",        # 0 or 1 argument: bare --log or --log N
-        const="",         # value when --log is given with no argument
-        default=None,     # value when --log is not given at all
+        nargs="?",  # 0 or 1 argument: bare --log or --log N
+        const="",  # value when --log is given with no argument
+        default=None,  # value when --log is not given at all
         metavar="N",
         help=(
             "Use logarithmic y-axis. "
@@ -347,8 +390,13 @@ def main():
         for f in args.folders:
             if not f.is_dir():
                 parser.error(f"Folder not found: {f}")
-        multi_folder_mode(args.folders, args.outdir, extra_args, threads=args.threads,
-                          merged_dir=args.merged_dir)
+        multi_folder_mode(
+            args.folders,
+            args.outdir,
+            extra_args,
+            threads=args.threads,
+            merged_dir=args.merged_dir,
+        )
 
 
 if __name__ == "__main__":

@@ -38,8 +38,14 @@ from modules import SeqEntryReader
 log = logging.getLogger(__name__)
 
 _COLS = [
-    "seqid", "pos", "sampleid", "type", "cov",
-    "indel_length", "indel_count", "indel_freq",
+    "seqid",
+    "pos",
+    "sampleid",
+    "type",
+    "cov",
+    "indel_length",
+    "indel_count",
+    "indel_freq",
 ]
 
 
@@ -51,18 +57,20 @@ def _indel_records(se, sample_id: str) -> list[dict]:
         p = indel.pos  # 0-based
         # coverage is taken one position before the indel, matching toSeqEntry convention
         cov_p = cov[p - 1] if p > 0 and (p - 1) < len(cov) else 0.0
-        freq  = round(indel.count / cov_p, 4) if cov_p > 0 else 0.0
+        freq = round(indel.count / cov_p, 4) if cov_p > 0 else 0.0
 
-        records.append({
-            "seqid":        se.seqname,
-            "pos":          p + 1,
-            "sampleid":     sample_id,
-            "type":         indel.type,
-            "cov":          round(cov_p, 3),
-            "indel_length": indel.length,
-            "indel_count":  round(indel.count, 3),
-            "indel_freq":   freq,
-        })
+        records.append(
+            {
+                "seqid": se.seqname,
+                "pos": p + 1,
+                "sampleid": sample_id,
+                "type": indel.type,
+                "cov": round(cov_p, 3),
+                "indel_length": indel.length,
+                "indel_count": round(indel.count, 3),
+                "indel_freq": freq,
+            }
+        )
     return records
 
 
@@ -80,13 +88,21 @@ def compute_indelstats(filepath: Path, sample_id: str, outfile: Path) -> int:
     with open(outfile, "w") as out:
         for se in SeqEntryReader(str(filepath), need_ambcov=False):
             records = _indel_records(se, sample_id)
-            df = pd.DataFrame(records, columns=_COLS) if records else pd.DataFrame(columns=_COLS)
+            df = (
+                pd.DataFrame(records, columns=_COLS)
+                if records
+                else pd.DataFrame(columns=_COLS)
+            )
             dupes = df.duplicated(subset=["seqid", "pos", "type", "indel_length"])
             if dupes.any():
                 log.warning(
                     "%d duplicate indel events for %s in %s — keeping first occurrence:\n%s",
-                    int(dupes.sum()), se.seqname, filepath.name,
-                    df[dupes][["seqid", "pos", "type", "indel_length"]].to_string(index=False),
+                    int(dupes.sum()),
+                    se.seqname,
+                    filepath.name,
+                    df[dupes][["seqid", "pos", "type", "indel_length"]].to_string(
+                        index=False
+                    ),
                 )
                 df = df[~dupes].reset_index(drop=True)
             df.to_csv(out, sep="\t", index=False, header=not header_written)
@@ -108,12 +124,24 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
-    parser.add_argument("--so", required=True, type=Path, metavar="FILE",
-                        help="Input .so file.")
-    parser.add_argument("--sample-id", required=True, dest="sample_id", metavar="ID",
-                        help="Sample identifier written into the output (e.g. Dmel1933_SL07).")
-    parser.add_argument("--outfile", "-o", type=Path, default=None, metavar="FILE",
-                        help="Output TSV (default: <sample_id>.indelstats.tsv).")
+    parser.add_argument(
+        "--so", required=True, type=Path, metavar="FILE", help="Input .so file."
+    )
+    parser.add_argument(
+        "--sample-id",
+        required=True,
+        dest="sample_id",
+        metavar="ID",
+        help="Sample identifier written into the output (e.g. Dmel1933_SL07).",
+    )
+    parser.add_argument(
+        "--outfile",
+        "-o",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help="Output TSV (default: <sample_id>.indelstats.tsv).",
+    )
 
     args = parser.parse_args()
 

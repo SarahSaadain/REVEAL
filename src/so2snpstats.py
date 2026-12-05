@@ -39,10 +39,21 @@ from modules import SeqEntryReader
 log = logging.getLogger(__name__)
 
 _COLS = [
-    "seqid", "pos", "sampleid", "cov",
-    "refc", "A", "T", "C", "G",
-    "A_freq", "T_freq", "C_freq", "G_freq",
-    "major_alt", "major_alt_freq",
+    "seqid",
+    "pos",
+    "sampleid",
+    "cov",
+    "refc",
+    "A",
+    "T",
+    "C",
+    "G",
+    "A_freq",
+    "T_freq",
+    "C_freq",
+    "G_freq",
+    "major_alt",
+    "major_alt_freq",
 ]
 
 
@@ -60,30 +71,34 @@ def _snp_records(se, sample_id: str) -> list[dict]:
         g_freq = round(snp.gc / c, 4) if c > 0 else 0.0
 
         alts = {
-            b: cnt for b, cnt in
-            (("A", snp.ac), ("T", snp.tc), ("C", snp.cc), ("G", snp.gc))
+            b: cnt
+            for b, cnt in (("A", snp.ac), ("T", snp.tc), ("C", snp.cc), ("G", snp.gc))
             if b != snp.refc and cnt > 0
         }
-        major_alt      = max(alts, key=alts.get) if alts else pd.NA
-        major_alt_freq = round(alts[major_alt] / c, 4) if (major_alt is not pd.NA and c > 0) else 0.0
+        major_alt = max(alts, key=alts.get) if alts else pd.NA
+        major_alt_freq = (
+            round(alts[major_alt] / c, 4) if (major_alt is not pd.NA and c > 0) else 0.0
+        )
 
-        records.append({
-            "seqid":          se.seqname,
-            "pos":            p + 1,
-            "sampleid":       sample_id,
-            "cov":            round(c, 3),
-            "refc":           snp.refc,
-            "A":              round(snp.ac, 3),
-            "T":              round(snp.tc, 3),
-            "C":              round(snp.cc, 3),
-            "G":              round(snp.gc, 3),
-            "A_freq":         a_freq,
-            "T_freq":         t_freq,
-            "C_freq":         c_freq,
-            "G_freq":         g_freq,
-            "major_alt":      major_alt,
-            "major_alt_freq": major_alt_freq,
-        })
+        records.append(
+            {
+                "seqid": se.seqname,
+                "pos": p + 1,
+                "sampleid": sample_id,
+                "cov": round(c, 3),
+                "refc": snp.refc,
+                "A": round(snp.ac, 3),
+                "T": round(snp.tc, 3),
+                "C": round(snp.cc, 3),
+                "G": round(snp.gc, 3),
+                "A_freq": a_freq,
+                "T_freq": t_freq,
+                "C_freq": c_freq,
+                "G_freq": g_freq,
+                "major_alt": major_alt,
+                "major_alt_freq": major_alt_freq,
+            }
+        )
     return records
 
 
@@ -102,12 +117,18 @@ def compute_snpstats(filepath: Path, sample_id: str, outfile: Path) -> int:
     with open(outfile, "w") as out:
         for se in SeqEntryReader(str(filepath), need_ambcov=False):
             records = _snp_records(se, sample_id)
-            df = pd.DataFrame(records, columns=_COLS) if records else pd.DataFrame(columns=_COLS)
+            df = (
+                pd.DataFrame(records, columns=_COLS)
+                if records
+                else pd.DataFrame(columns=_COLS)
+            )
             dupes = df.duplicated(subset=["seqid", "pos"])
             if dupes.any():
                 log.warning(
                     "%d duplicate (seqid, pos) positions for %s in %s — keeping first occurrence:\n%s",
-                    int(dupes.sum()), se.seqname, filepath.name,
+                    int(dupes.sum()),
+                    se.seqname,
+                    filepath.name,
                     df[dupes][["seqid", "pos"]].to_string(index=False),
                 )
                 df = df[~dupes].reset_index(drop=True)
@@ -130,12 +151,24 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
-    parser.add_argument("--so", required=True, type=Path, metavar="FILE",
-                        help="Input .so file.")
-    parser.add_argument("--sample-id", required=True, dest="sample_id", metavar="ID",
-                        help="Sample identifier written into the output (e.g. Dmel1933_SL07).")
-    parser.add_argument("--outfile", "-o", type=Path, default=None, metavar="FILE",
-                        help="Output TSV (default: <sample_id>.snpstats.tsv).")
+    parser.add_argument(
+        "--so", required=True, type=Path, metavar="FILE", help="Input .so file."
+    )
+    parser.add_argument(
+        "--sample-id",
+        required=True,
+        dest="sample_id",
+        metavar="ID",
+        help="Sample identifier written into the output (e.g. Dmel1933_SL07).",
+    )
+    parser.add_argument(
+        "--outfile",
+        "-o",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help="Output TSV (default: <sample_id>.snpstats.tsv).",
+    )
 
     args = parser.parse_args()
 

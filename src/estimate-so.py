@@ -20,14 +20,16 @@ import argparse
 import logging
 from pathlib import Path
 
-from modules import SeqEntryReader, Writer, NormFactor
+from modules import NormFactor, SeqEntryReader, Writer
 from version import __version__
 
 log = logging.getLogger(__name__)
 
 
 def main():
-    logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
+    )
 
     parser = argparse.ArgumentParser(
         description="Estimate average coverage statistics for each entry in a .so file.",
@@ -35,32 +37,52 @@ def main():
         epilog=__doc__,
     )
     parser.add_argument(
-        "--so", required=True, type=Path, metavar="FILE", dest="seqentry",
+        "--so",
+        required=True,
+        type=Path,
+        metavar="FILE",
+        dest="seqentry",
         help="A sequence overview (.so) file.",
     )
     parser.add_argument(
-        "--end-distance", type=int, default=100, metavar="N", dest="enddist",
+        "--end-distance",
+        type=int,
+        default=100,
+        metavar="N",
+        dest="enddist",
         help="Distance from sequence ends excluded when estimating coverage (default: 100).",
     )
     parser.add_argument(
-        "--exclude-quantile", type=int, default=25, metavar="N", dest="quantile",
+        "--exclude-quantile",
+        type=int,
+        default=25,
+        metavar="N",
+        dest="quantile",
         help="Exclude the most extreme coverage quantiles (default: 25).",
     )
     parser.add_argument(
-        "--outfile", "-o", type=Path, metavar="FILE", default=None,
+        "--outfile",
+        "-o",
+        type=Path,
+        metavar="FILE",
+        default=None,
         help="Output file; if omitted, output is written to stdout.",
     )
     parser.add_argument(
-        "--log-level", dest="loglevel", default="INFO",
+        "--log-level",
+        dest="loglevel",
+        default="INFO",
         choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
         help="Set the logging level (default: INFO).",
     )
-    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {__version__}"
+    )
 
     args = parser.parse_args()
     logging.getLogger().setLevel(args.loglevel)
 
-    #if no output file is provided, don't write log to screen, otherwise it will mess up the output
+    # if no output file is provided, don't write log to screen, otherwise it will mess up the output
     if args.outfile is None:
         logging.getLogger().setLevel("ERROR")
 
@@ -68,7 +90,6 @@ def main():
         parser.error(f"File not found: {args.seqentry}")
 
     with Writer(str(args.outfile) if args.outfile else None) as writer:
-
         for se in SeqEntryReader(str(args.seqentry)):
             cost = NormFactor.getCovStat(se, args.enddist, args.quantile)
             topr = [se.seqname, str(len(se.cov))]

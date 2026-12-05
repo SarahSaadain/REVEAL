@@ -46,12 +46,20 @@ log = logging.getLogger(__name__)
 # Per-sample columns to carry into the wide output
 # These are written as {metric}__{sampleid} in the final table
 PER_SAMPLE_COLS = [
-    "median_cov", "mean_cov", "mad_cov", "cv_cov", "max_cov", "breadth_cov",
-    "n_snps", "snp_density", "median_alt",
+    "median_cov",
+    "mean_cov",
+    "mad_cov",
+    "cv_cov",
+    "max_cov",
+    "breadth_cov",
+    "n_snps",
+    "snp_density",
+    "median_alt",
 ]
 
 
 # ── loading ───────────────────────────────────────────────────────────────────
+
 
 def load_stats(files: list[Path]) -> pd.DataFrame:
     """
@@ -78,7 +86,7 @@ def load_stats(files: list[Path]) -> pd.DataFrame:
     if dupes.any():
         log.error(
             "Duplicate (seqid, sampleid) pairs found:\n%s",
-            combined[dupes][["seqid", "sampleid"]].to_string(index=False)
+            combined[dupes][["seqid", "sampleid"]].to_string(index=False),
         )
         sys.exit(1)
 
@@ -86,6 +94,7 @@ def load_stats(files: list[Path]) -> pd.DataFrame:
 
 
 # ── wide format ───────────────────────────────────────────────────────────────
+
 
 def pivot_to_wide(long_df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
     """
@@ -117,15 +126,17 @@ def pivot_to_wide(long_df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
     wide = wide.merge(seq_len_df, on="seqid", how="left")
 
     # --- cross-sample copy number metrics ---
-    cn_cols = [f"median_cov__{s}" for s in samples if f"median_cov__{s}" in wide.columns]
+    cn_cols = [
+        f"median_cov__{s}" for s in samples if f"median_cov__{s}" in wide.columns
+    ]
 
     # coerce: a non-numeric token in any input file makes the pivoted block
     # object dtype, and object division by 0 raises instead of giving inf
     cn = wide[cn_cols].apply(pd.to_numeric, errors="coerce")
 
-    wide["cn_min"]    = cn.min(axis=1)
-    wide["cn_max"]    = cn.max(axis=1)
-    wide["cn_abs"]    = (wide["cn_max"] - wide["cn_min"]).round(3)
+    wide["cn_min"] = cn.min(axis=1)
+    wide["cn_max"] = cn.max(axis=1)
+    wide["cn_abs"] = (wide["cn_max"] - wide["cn_min"]).round(3)
 
     # log2FC is undefined when cn_min is 0; mask the denominator so those rows
     # become NaN instead of dividing by zero
@@ -138,10 +149,13 @@ def pivot_to_wide(long_df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
 
 # ── flagging ──────────────────────────────────────────────────────────────────
 
-def add_flags(wide_df: pd.DataFrame,
-              cn_fc_threshold: float,
-              cn_abs_threshold: float,
-              cn_gainloss_threshold: float) -> pd.DataFrame:
+
+def add_flags(
+    wide_df: pd.DataFrame,
+    cn_fc_threshold: float,
+    cn_abs_threshold: float,
+    cn_gainloss_threshold: float,
+) -> pd.DataFrame:
     """
     Add 'flag' (pipe-separated reasons) and 'flagged' (bool) columns.
 
@@ -162,16 +176,19 @@ def add_flags(wide_df: pd.DataFrame,
     df = wide_df.copy()
 
     flags = pd.DataFrame(index=df.index)
-    flags["CN_FC"]       = df["cn_log2fc"].notna() & (df["cn_log2fc"] >= cn_fc_threshold)
-    flags["CN_ABS"]      = df["cn_abs"] >= cn_abs_threshold
+    flags["CN_FC"] = df["cn_log2fc"].notna() & (df["cn_log2fc"] >= cn_fc_threshold)
+    flags["CN_ABS"] = df["cn_abs"] >= cn_abs_threshold
     flags["CN_GAINLOSS"] = (df["cn_min"] == 0) & (df["cn_max"] >= cn_gainloss_threshold)
 
-    df["flag"]    = flags.apply(lambda row: "|".join(k for k, v in row.items() if v), axis=1)
+    df["flag"] = flags.apply(
+        lambda row: "|".join(k for k, v in row.items() if v), axis=1
+    )
     df["flagged"] = df["flag"].str.len() > 0
     return df
 
 
 # ── column ordering ───────────────────────────────────────────────────────────
+
 
 def reorder_columns(df: pd.DataFrame, samples: list[str]) -> pd.DataFrame:
     """
@@ -180,7 +197,7 @@ def reorder_columns(df: pd.DataFrame, samples: list[str]) -> pd.DataFrame:
       cross-sample CN metrics
       per-metric blocks: all samples for median_cov, then mad_cov, ...
     """
-    head    = ["seqid", "seq_len", "flag", "flagged"]
+    head = ["seqid", "seq_len", "flag", "flagged"]
     cn_summary = ["cn_min", "cn_max", "cn_abs", "cn_log2fc"]
     per_sample = [
         f"{metric}__{s}"
@@ -189,16 +206,16 @@ def reorder_columns(df: pd.DataFrame, samples: list[str]) -> pd.DataFrame:
         if f"{metric}__{s}" in df.columns
     ]
     ordered = head + cn_summary + per_sample
-    rest    = [c for c in df.columns if c not in ordered]
+    rest = [c for c in df.columns if c not in ordered]
     return df[ordered + rest]
 
 
 # ── main ──────────────────────────────────────────────────────────────────────
 
+
 def main():
     logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s - %(levelname)s - %(message)s"
+        level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
     )
 
     parser = argparse.ArgumentParser(
@@ -208,21 +225,33 @@ def main():
     )
 
     parser.add_argument(
-        "--stats", nargs="+", required=True, type=Path, metavar="FILE",
+        "--stats",
+        nargs="+",
+        required=True,
+        type=Path,
+        metavar="FILE",
         help="Two or more .covstats.tsv files produced by so2covstats.py.",
     )
     parser.add_argument(
-        "--outfile", "-o", type=Path, metavar="FILE", default=None,
+        "--outfile",
+        "-o",
+        type=Path,
+        metavar="FILE",
+        default=None,
         help="Output TSV file (default: comparison.tsv).",
     )
     parser.add_argument(
-        "--flagged-only", action="store_true",
+        "--flagged-only",
+        action="store_true",
         help="Only output sequences that have at least one flag.",
     )
 
     thresh = parser.add_argument_group("flagging thresholds")
     thresh.add_argument(
-        "--cn-fc", type=float, default=2, metavar="FLOAT",
+        "--cn-fc",
+        type=float,
+        default=2,
+        metavar="FLOAT",
         help=(
             "log2 fold-change threshold for CN_FC flag. "
             "1.0 = 2x change, 2.32 = 5x change. "
@@ -230,14 +259,20 @@ def main():
         ),
     )
     thresh.add_argument(
-        "--cn-abs", type=float, default=10, metavar="FLOAT",
+        "--cn-abs",
+        type=float,
+        default=10,
+        metavar="FLOAT",
         help=(
             "Absolute copy number difference threshold for CN_ABS flag. "
             "Example: --cn-abs 10  flags sequences where max-min median_cov >= 10."
         ),
     )
     thresh.add_argument(
-        "--cn-gainloss", type=float, default=1, metavar="FLOAT",
+        "--cn-gainloss",
+        type=float,
+        default=1,
+        metavar="FLOAT",
         help=(
             "Gain/loss threshold for CN_GAINLOSS flag: median_cov is 0 in at "
             "least one sample and >= this value in another. "
@@ -259,11 +294,13 @@ def main():
     wide = reorder_columns(wide, samples)
 
     # sort: flagged sequences first, then by cn_abs descending within each group
-    wide = wide.sort_values(["flagged", "cn_abs"], ascending=[False, False]).reset_index(drop=True)
+    wide = wide.sort_values(
+        ["flagged", "cn_abs"], ascending=[False, False]
+    ).reset_index(drop=True)
 
     if args.flagged_only:
         n_before = len(wide)
-        wide     = wide[wide["flagged"]]
+        wide = wide[wide["flagged"]]
         log.info("--flagged-only: %d / %d sequences retained", len(wide), n_before)
 
     wide.to_csv(outfile, sep="\t", index=False)
@@ -272,13 +309,17 @@ def main():
     # terminal preview: key columns only
     preview_cols = ["seqid", "flag", "cn_min", "cn_max", "cn_abs", "cn_log2fc"]
     # add one median_cov column per sample so copy number is visible per sample
-    preview_cols += [f"median_cov__{s}" for s in samples if f"median_cov__{s}" in wide.columns]
-    preview_cols  = [c for c in preview_cols if c in wide.columns]
+    preview_cols += [
+        f"median_cov__{s}" for s in samples if f"median_cov__{s}" in wide.columns
+    ]
+    preview_cols = [c for c in preview_cols if c in wide.columns]
 
     pd.set_option("display.max_columns", None)
     pd.set_option("display.width", 200)
     pd.set_option("display.max_colwidth", 50)
-    print(f"\nTop sequences (flagged first, then by cn_abs; full details in {outfile}):")
+    print(
+        f"\nTop sequences (flagged first, then by cn_abs; full details in {outfile}):"
+    )
     print(wide[preview_cols].head(10).to_string(index=False))
 
     # flag summary
