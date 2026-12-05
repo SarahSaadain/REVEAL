@@ -1,0 +1,2 @@
+seqid	pos	sampleid	cov	refc	A	T	C	G	A_freq	T_freq	C_freq	G_freq	major_alt	major_alt_freq
+te_cn20	1001	s	19.42	A	8.75	0.0	10.68	0.0	0.4506	0.0	0.5499	0.0	C	0.5499

@@ -544,8 +544,31 @@ Central dispatcher. All subcommands (`bam2so`, `normalize`, `estimate`, `so2plot
 Unit tests live in `tests/` and cover `modules.py`. Run them with:
 
 ```bash
-pip install pytest numpy
+pip install pytest numpy pysam
 pytest
+```
+
+### Synthetic test data
+
+`tests/synthetic.py` builds a small data set with a known truth: 20 single-copy genes (`_scg`), TEs with copy numbers 0, 1, 5, 20 and 100, and one SNP at 50 % frequency. Reads are written to a BAM at their true positions, so no aligner is needed. `tests/test_synthetic.py` runs `bam2so`, `normalize`, `estimate` and `snpstats` on it and checks the copy numbers and the SNP.
+
+To check an installation by hand:
+
+```bash
+python tests/synthetic.py synth/            # writes ref.fa, sample.bam, truth.tsv
+REVEAL bam2so --infile synth/sample.bam --fasta synth/ref.fa --outfile synth/raw.so
+REVEAL normalize --so synth/raw.so --outfile synth/norm.so
+REVEAL estimate --so synth/norm.so          # mean coverage per sequence = copy number; compare with truth.tsv
+```
+
+Use `--depth` and `--seed` to change the single-copy depth and the random reads.
+
+### Golden-output regression
+
+`tests/test_golden.py` runs the same pipeline (plus `covstats` and `indelstats`) and compares the normalize report, SCG spread, estimate, covstats, snpstats and indelstats files with the stored copies in `tests/golden/`. Numbers must match to a relative 1e-6. A failure means the output changed. If the change is intended, review the diff, refresh and commit:
+
+```bash
+UPDATE_GOLDEN=1 pytest tests/test_golden.py
 ```
 
 ---
