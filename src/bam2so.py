@@ -113,8 +113,8 @@ def main():
     if not args.fasta.is_file():
         parser.error(f"File not found: {args.fasta}")
 
-    writer = Writer(str(args.outfile) if args.outfile else None)
-    reference_dict = load_fasta(str(args.fasta))
+    # upper-case: a soft-masked reference would otherwise make every read base look like a SNP
+    reference_dict = {k: v.upper() for k, v in load_fasta(str(args.fasta)).items()}
 
     builder = None
     seen_sequences = set()
@@ -158,72 +158,68 @@ def main():
         if model.skipped:
             model = None  # too few SCG reads: run uncorrected
 
-    gcreads = defaultdict(lambda: [0, 0.0, 0])  # seqname -> reads, summed weight, reads outside SCG GC support
-    pre_name, pre = None, None  # prefix of the current reference only; reads come sorted by reference
-    samfile = pysam.AlignmentFile(str(args.infile), mode)
+    with Writer(str(args.outfile) if args.outfile else None) as writer:
+        gcreads = defaultdict(lambda: [0, 0.0, 0])  # seqname -> reads, summed weight, reads outside SCG GC support
+        pre_name, pre = None, None  # prefix of the current reference only; reads come sorted by reference
+        with pysam.AlignmentFile(str(args.infile), mode) as samfile:
+            for read in samfile:
+                if not usable_read(read):
+                    continue
 
-    for read in samfile:
-        if read.is_unmapped:
-            continue
-        if read.is_secondary:
-            continue
-        if read.is_supplementary:
-            continue
+                ref_name = read.reference_name
+                pos = read.reference_start  # 0-based
+                mapq = read.mapping_quality if read.mapping_quality is not None else 0
+                cigar = read.cigarstring
+                read_sequence = read.query_sequence.upper() if read.query_sequence is not None else ''
 
-        ref_name = read.reference_name
-        pos = read.reference_start  # 0-based
-        mapq = read.mapping_quality if read.mapping_quality is not None else 0
-        cigar = read.cigarstring
-        read_sequence = read.query_sequence.upper() if read.query_sequence is not None else ''
+                if ref_name not in reference_dict:
+                    parser.error(f"read maps to {ref_name}, which is not in {args.fasta}")
+                if builder is None:
+                    builder = SeqBuilder(reference_dict[ref_name], ref_name, args.mapqth)
 
-        if cigar is None or cigar == '*':
-            continue
+                if ref_name != builder.seqname:
+                    seq_entry = builder.toSeqEntry(
+                        mcsnp=args.mcsnp,
+                        mfsnp=args.mfsnp,
+                        mcindel=args.mcindel,
+                        mfindel=args.mfindel,
+                    )
+                    writer.write(str(seq_entry))
+                    seen_sequences.add(builder.seqname)
+                    if ref_name in seen_sequences:
+                        parser.error(f"{args.infile} is not sorted by reference ({ref_name} appears in several blocks); sort it first")
+                    builder = SeqBuilder(reference_dict[ref_name], ref_name, args.mapqth)
 
-        if builder is None:
-            builder = SeqBuilder(reference_dict[ref_name], ref_name, args.mapqth)
+                weight = 1.0
+                if model is not None:
+                    if ref_name != pre_name:
+                        pre_name, pre = ref_name, GCModel.prefix(reference_dict[ref_name])
+                    st, en, _ = fragment_span(read)
+                    gcv = GCModel.span_gc(pre, st, en)
+                    weight = model.weight(gcv)
+                    r = gcreads[ref_name]
+                    r[0] += 1; r[1] += weight; r[2] += 0 if model.in_support(gcv) else 1
+                builder.add_read(pos, cigar, mapq, read_sequence, weight)
 
-        if ref_name != builder.seqname:
-            seq_entry = builder.toSeqEntry(
-                mcsnp=args.mcsnp,
-                mfsnp=args.mfsnp,
-                mcindel=args.mcindel,
-                mfindel=args.mfindel,
-            )
+
+        if builder is not None:
+            seq_entry = builder.toSeqEntry(args.mcsnp, args.mfsnp, args.mcindel, args.mfindel)
             writer.write(str(seq_entry))
-            seen_sequences.add(builder.seqname)
-            builder = SeqBuilder(reference_dict[ref_name], ref_name, args.mapqth)
+            seen_sequences.add(seq_entry.seqname)
 
-        weight = 1.0
-        if model is not None:
-            if ref_name != pre_name:
-                pre_name, pre = ref_name, GCModel.prefix(reference_dict[ref_name])
-            st, en, _ = fragment_span(read)
-            gcv = GCModel.span_gc(pre, st, en)
-            weight = model.weight(gcv)
-            r = gcreads[ref_name]
-            r[0] += 1; r[1] += weight; r[2] += 0 if model.in_support(gcv) else 1
-        builder.add_read(pos, cigar, mapq, read_sequence, weight)
+        for ref_name, ref_sequence in reference_dict.items():
+            if ref_name not in seen_sequences:
+                empty_builder = SeqBuilder(ref_sequence, ref_name, args.mapqth)
+                empty_entry = empty_builder.toSeqEntry(args.mcsnp, args.mfsnp, args.mcindel, args.mfindel)
+                writer.write(str(empty_entry))
 
-    samfile.close()
-
-    if builder is not None:
-        seq_entry = builder.toSeqEntry(args.mcsnp, args.mfsnp, args.mcindel, args.mfindel)
-        writer.write(str(seq_entry))
-        seen_sequences.add(seq_entry.seqname)
-
-    for ref_name, ref_sequence in reference_dict.items():
-        if ref_name not in seen_sequences:
-            empty_builder = SeqBuilder(ref_sequence, ref_name, args.mapqth)
-            empty_entry = empty_builder.toSeqEntry(args.mcsnp, args.mfsnp, args.mcindel, args.mfindel)
-            writer.write(str(empty_entry))
-
-    # per sequence: how much of its coverage rests on GC where the SCGs give no support
-    if model is not None and args.outfile:
-        rows = ["seqid\treads\tmean_weight\tfrac_outside_scg_gc"]
-        for name in reference_dict:
-            n, w, out = gcreads.get(name, (0, 0.0, 0))
-            rows.append(f"{name}\t{n}\t{w / n if n else 1.0:.4f}\t{out / n if n else 0.0:.4f}")
-        Path(f"{args.outfile}.gcreads.tsv").write_text("\n".join(rows) + "\n")
+        # per sequence: how much of its coverage rests on GC where the SCGs give no support
+        if model is not None and args.outfile:
+            rows = ["seqid\treads\tmean_weight\tfrac_outside_scg_gc"]
+            for name in reference_dict:
+                n, w, out = gcreads.get(name, (0, 0.0, 0))
+                rows.append(f"{name}\t{n}\t{w / n if n else 1.0:.4f}\t{out / n if n else 0.0:.4f}")
+            Path(f"{args.outfile}.gcreads.tsv").write_text("\n".join(rows) + "\n")
 
 
 if __name__ == "__main__":

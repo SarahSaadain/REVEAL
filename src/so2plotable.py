@@ -179,7 +179,6 @@ def main():
     except argparse.ArgumentTypeError as e:
         parser.error(str(e))
 
-    writer = Writer(str(args.outfile) if args.outfile else None)
     tomask = load_bed(str(args.maskbed) if args.maskbed else None)
 
     if "," in args.seqids:
@@ -192,20 +191,25 @@ def main():
     if args.outputdir is not None:
         args.outputdir.mkdir(parents=True, exist_ok=True)
 
-    for se in SeqEntryReader(str(args.so)):
-        if is_print_all_requested or se.seqname in seqset:
-            binsize = resolve_bin_size(binspec, len(se.cov))
-            log.debug("sequence %s: length=%d, bin_size=%d", se.seqname, len(se.cov), binsize)
-            tmp = PlotableFormater.prepareForPrint(se, args.sampleid, tomask, args.ymax, binsize)
-            tr = [format_col(i) for i in tmp]
-            tp = "\n".join(tr)
+    written = {}  # output file name -> sequence, to catch names that sanitize to the same file
+    with Writer(str(args.outfile) if args.outfile else None) as writer:
+        for se in SeqEntryReader(str(args.so)):
+            if is_print_all_requested or se.seqname in seqset:
+                binsize = resolve_bin_size(binspec, len(se.cov))
+                log.debug("sequence %s: length=%d, bin_size=%d", se.seqname, len(se.cov), binsize)
+                tmp = PlotableFormater.prepareForPrint(se, args.sampleid, tomask, args.ymax, binsize)
+                tr = [format_col(i) for i in tmp]
+                tp = "\n".join(tr)
 
-            if args.outputdir is not None:
-                filename = args.prefix + sanitize_filename(se.seqname) + ".plotable"
-                with open(args.outputdir / filename, "w") as f:
-                    f.write(tp)
-            else:
-                writer.write(tp)
+                if args.outputdir is not None:
+                    filename = args.prefix + sanitize_filename(se.seqname) + ".plotable"
+                    if filename in written:
+                        parser.error(f"{se.seqname} and {written[filename]} both map to {filename}")
+                    written[filename] = se.seqname
+                    with open(args.outputdir / filename, "w") as f:
+                        f.write(tp)
+                else:
+                    writer.write(tp)
 
 
 if __name__ == "__main__":

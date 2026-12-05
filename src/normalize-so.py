@@ -48,8 +48,8 @@ def main():
         help="Distance from sequence ends excluded before computing the normalization factor (default: 100).",
     )
     parser.add_argument(
-        "--exclude-quantile", type=int, default=25, metavar="N", dest="quantile",
-        help="Exclude the most extreme coverage quantiles when normalizing (default: 25).",
+        "--exclude-quantile", type=int, default=None, metavar="N", dest="quantile",
+        help="Ignored; the factor is the median of window medians. Accepted so old command lines still run.",
     )
     parser.add_argument(
         "--window", type=int, default=250, metavar="N",
@@ -84,6 +84,9 @@ def main():
     if args.outfile is None:
         logging.getLogger().setLevel("ERROR")
 
+    if args.quantile is not None:
+        log.warning("--exclude-quantile has no effect on normalize and is ignored")
+
     if not args.seqentry.is_file():
         parser.error(f"File not found: {args.seqentry}")
 
@@ -91,8 +94,8 @@ def main():
         scgs = [se for se in SeqEntryReader(str(args.seqentry)) if se.seqname.endswith(args.scgend)]
         if len(scgs) == 0:
             raise Exception("Cannot normalize without single copy genes")
-        normfactor, n_scg, zero_frac = NormFactor.computeNormStats(scgs, args.enddist, args.quantile, args.window)
-        scg_depths = NormFactor.perScgDepths(scgs, args.enddist, args.quantile, args.window)[0]
+        normfactor, n_scg, zero_frac = NormFactor.computeNormStats(scgs, args.enddist, args.window)
+        scg_depths = NormFactor.perScgDepths(scgs, args.enddist, args.window)[0]
         del scgs
     except Exception as e:
         log.error(str(e))
@@ -117,10 +120,9 @@ def main():
                   "copy numbers are not reliable (see docs/validation.md). Use --min-depth 0 to keep it.")
         sys.exit(1)
 
-    writer = Writer(str(args.outfile) if args.outfile else None)
-    for se in SeqEntryReader(str(args.seqentry)):
-        sen = se.normalize(normfactor)
-        writer.write(str(sen))
+    with Writer(str(args.outfile) if args.outfile else None) as writer:
+        for se in SeqEntryReader(str(args.seqentry)):
+            writer.write(str(se.normalize(normfactor)))
 
 
 if __name__ == "__main__":

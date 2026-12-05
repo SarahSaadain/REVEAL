@@ -25,7 +25,7 @@ from modules import (
 
 def test_computeNormalization():
     ses = [SeqEntry("t", [10] * 10, [], [], []), SeqEntry("t", [2] * 10, [], [], [])]
-    nf = NormFactor.computeNormFactorForSe(ses, 0, 0)
+    nf = NormFactor.computeNormStats(ses, 0)[0]
     assert nf == 6, "test1"
 
     # median-of-medians: SCG1 median=10, SCG2 median=2, median-of-[10,2]=(10+2)/2=6
@@ -33,7 +33,7 @@ def test_computeNormalization():
         SeqEntry("t", [1, 10, 10, 10, 10, 10, 1], [], [], []),
         SeqEntry("t", [1, 2, 2, 2, 2, 2, 1], [], [], []),
     ]
-    nf = NormFactor.computeNormFactorForSe(ses, 0, 0)
+    nf = NormFactor.computeNormStats(ses, 0)[0]
     assert nf == 6, "test2"
 
 
@@ -46,7 +46,7 @@ def test_computeNormalization_insufficient_coverage_reports_zero_percentage():
     assert np.median(se.cov) == 0
 
     with pytest.raises(Exception) as excinfo:
-        NormFactor.computeNormFactorForSe([se], 0, 0)
+        NormFactor.computeNormStats([se], 0)[0]
 
     msg = str(excinfo.value)
     assert "insufficient coverage" in msg.lower()
@@ -59,7 +59,7 @@ def test_computeNormalization_all_scgs_truly_uncovered_reports_100_percent():
     ses = [SeqEntry("t", [0] * 10, [], [], []), SeqEntry("t", [0] * 5, [], [], [])]
 
     with pytest.raises(Exception) as excinfo:
-        NormFactor.computeNormFactorForSe(ses, 0, 0)
+        NormFactor.computeNormStats(ses, 0)[0]
 
     msg = str(excinfo.value)
     assert "insufficient coverage" in msg.lower()
@@ -71,10 +71,10 @@ def test_computeNormalization_end_distance_trims_before_median():
     # end-distance trimming must be applied before computing the per-gene median.
     se = SeqEntry("t", [0, 0, 1, 1, 1, 1, 0, 0], [], [], [])
 
-    nf_no_trim = NormFactor.computeNormFactorForSe([se], 0, 0)
+    nf_no_trim = NormFactor.computeNormStats([se], 0)[0]
     assert nf_no_trim == 0.5  # untrimmed median of [0,0,1,1,1,1,0,0]
 
-    nf_trimmed = NormFactor.computeNormFactorForSe([se], 2, 0)
+    nf_trimmed = NormFactor.computeNormStats([se], 2)[0]
     assert nf_trimmed == 1.0  # after trimming 2 positions off each end: [1,1,1,1]
 
 
@@ -87,8 +87,8 @@ def test_window_median_low_depth_not_stuck_on_integers():
     assert abs(window_median(cov, 250) - 2.5) < 0.1
 
     ses = [SeqEntry("a_scg", list(cov), [], [], []), SeqEntry("b_scg", list(cov), [], [], [])]
-    assert NormFactor.computeNormFactorForSe(ses, 100, 0, 0) == 2
-    assert abs(NormFactor.computeNormFactorForSe(ses, 100, 0, 250) - 2.5) < 0.1
+    assert NormFactor.computeNormStats(ses, 100, 0)[0] == 2
+    assert abs(NormFactor.computeNormStats(ses, 100, 250)[0] - 2.5) < 0.1
 
 
 def test_window_median_edges():
@@ -259,8 +259,8 @@ def test_Seq_Builder_add():
     assert sb.ambcovar[2] == 1
     assert sb.covar[3] == 0
     assert sb.ambcovar[3] == 0
-    assert sb.snpar[0]["A"] == 1
-    assert sb.snpar[0]["T"] == 1
+    assert sb.snpar[0][0] == 1
+    assert sb.snpar[0][1] == 1
 
     # 123456---789012
     # 012345---678901
@@ -274,9 +274,9 @@ def test_Seq_Builder_add():
     assert sb.covar[7] == 1
     assert sb.covar[8] == 1
     assert sb.covar[9] == 0
-    assert sb.snpar[3]["T"] == 1
-    assert sb.snpar[6]["A"] == 0
-    assert sb.snpar[6]["C"] == 1
+    assert sb.snpar[3][1] == 1
+    assert sb.snpar[6][0] == 0
+    assert sb.snpar[6][2] == 1
     assert sb.inscol[0] == (6, 3), f"got {sb.inscol[0]}"
 
     # 123456---789012
@@ -508,6 +508,13 @@ def test_writer_usable_as_context_manager(tmp_path):
     assert w.file_handle is None  # closed on exit
 
 
+def _file_factor(path):
+    scgs = [se for se in SeqEntryReader(path) if se.seqname.endswith("_scg")]
+    if not scgs:
+        raise Exception("no SCGs")
+    return NormFactor.computeNormStats(scgs, 0)[0]
+
+
 def test_getNormalizationFactor_reads_scgs_from_file(tmp_path):
     se1 = SeqEntry("contig1_scg", [10.0] * 10, [1.0] * 10, [], [])
     se2 = SeqEntry("contig2_scg", [2.0] * 10, [1.0] * 10, [], [])
@@ -516,7 +523,7 @@ def test_getNormalizationFactor_reads_scgs_from_file(tmp_path):
     p = tmp_path / "in.so"
     p.write_text(content)
 
-    nf = NormFactor.getNormalizationFactor(str(p), "_scg", 0, 0)
+    nf = _file_factor(str(p))
 
     assert nf == 6  # mean of medians 10 and 2
 
@@ -527,7 +534,7 @@ def test_getNormalizationFactor_no_scg_suffix_match_raises(tmp_path):
     p.write_text(str(se1) + "\n")
 
     with pytest.raises(Exception):
-        NormFactor.getNormalizationFactor(str(p), "_scg", 0, 0)
+        _file_factor(str(p))
 
 
 def test_seqentryreader_reads_gzip_file(tmp_path):
@@ -693,7 +700,7 @@ def test_computeNormalization_one_spiked_scg_does_not_move_factor():
         s = w * 250 + int(rng.integers(0, 125))
         bad[s:s + 125] = 2300
     ses.append(SeqEntry("t", bad.tolist(), [], [], []))
-    nf = NormFactor.computeNormFactorForSe(ses, 0, 0, 250)
+    nf = NormFactor.computeNormStats(ses, 0, 250)[0]
     assert 4 < nf < 7
 
 
@@ -900,7 +907,7 @@ def test_gcmodel_command_fits_regions_and_bam2so_applies_it(tmp_path):
 def test_computeNormalization_most_scgs_at_zero_raises_clear_error():
     ses = [SeqEntry("t", [0] * 1000, [], [], []) for _ in range(3)] + [SeqEntry("t", [5] * 1000, [], [], [])]
     with pytest.raises(Exception, match="Insufficient coverage"):
-        NormFactor.computeNormFactorForSe(ses, 0, 0, 250)
+        NormFactor.computeNormStats(ses, 0, 250)[0]
 
 
 def test_gcmodel_from_tsv_rejects_garbage():
@@ -969,3 +976,92 @@ def test_normalize_writes_scg_spread_and_cv(tmp_path):
     assert head[-1] == "scg_cv" and 0 < float(vals[-1]) < 0.5
     sp = (tmp_path / "ok.norm.so.scg_spread.tsv").read_text().splitlines()
     assert sp[0] == "scg\tdepth\trelative_depth" and len(sp) == 6
+
+
+# ---- audit fixes -------------------------------------------------------------------------------
+
+def test_seqbuilder_hard_clip_does_not_shift_read_bases():
+    # H is not in the read sequence: 5H10M must read bases 0.. of the sequence, not crash or shift
+    ref = "ACGTACGTAC" * 3
+    sb = SeqBuilder(ref, "x", 5)
+    for _ in range(6):
+        sb.add_read(0, "5H10M", 60, "ACGTACGTAC")
+    assert sb.toSeqEntry(2, 0.1, 3, 0.01).snplist == []
+
+
+def test_seqbuilder_lowercase_reference_is_not_all_snps_after_upper():
+    # bam2so upper-cases the reference; a lower-case one would make every matching base a SNP
+    sb = SeqBuilder(("ACGTACGTAC" * 3).lower(), "x", 5)
+    for _ in range(6):
+        sb.add_read(0, "10M", 60, "ACGTACGTAC")
+    assert len(sb.toSeqEntry(2, 0.1, 3, 0.01).snplist) == 10  # why bam2so must upper-case
+    sb = SeqBuilder("ACGTACGTAC" * 3, "x", 5)
+    for _ in range(6):
+        sb.add_read(0, "10M", 60, "ACGTACGTAC")
+    assert sb.toSeqEntry(2, 0.1, 3, 0.01).snplist == []
+
+
+def test_seqentryreader_ignores_blank_lines():
+    se = SeqEntry("a", [1.0, 2.0], [0.0, 0.0], [], [])
+    text = str(se) + "\n\n" + str(SeqEntry("b", [3.0], [0.0], [], [])) + "\n\n"
+    assert [x.seqname for x in SeqEntryReader(StringIO(text))] == ["a", "b"]
+
+
+def test_writer_keeps_no_file_after_a_failure(tmp_path):
+    p = tmp_path / "o.so"
+    with pytest.raises(RuntimeError):
+        with Writer(str(p)) as w:
+            w.write("partial")
+            raise RuntimeError
+    assert not p.exists() and not (tmp_path / "o.so.tmp").exists()
+
+
+def _run(script, *args):
+    import subprocess, sys
+    src = Path(__file__).resolve().parent.parent / "src"
+    return subprocess.run([sys.executable, str(src / script), *map(str, args)], capture_output=True, text=True)
+
+
+def test_normalize_ignores_exclude_quantile(tmp_path):
+    so = tmp_path / "in.so"
+    so.write_text("".join(str(SeqEntry(n, [4.0] * 300, [0.0] * 300, [], [])) + "\n" for n in ("a_scg", "b_scg", "te")))
+    outs = []
+    for q in ("5", "45"):
+        out = tmp_path / f"o{q}.so"
+        r = _run("normalize-so.py", "--so", so, "--end-distance", 0, "--exclude-quantile", q, "--outfile", out)
+        assert r.returncode == 0, r.stderr
+        outs.append(out.read_text())
+    assert outs[0] == outs[1]
+
+
+def test_bam2so_rejects_unsorted_input_and_leaves_no_output(tmp_path):
+    pytest.importorskip("pysam")
+    fa = tmp_path / "g.fa"
+    fa.write_text(">c1\n" + "ACGT" * 50 + "\n>c2\n" + "ACGT" * 50 + "\n")
+    rd = lambda n, c: f"{n}\t0\t{c}\t1\t60\t8M\t*\t0\t0\tACGTACGT\t" + "I" * 8 + "\n"
+    sam = tmp_path / "s.sam"
+    sam.write_text("@HD\tVN:1.6\n@SQ\tSN:c1\tLN:200\n@SQ\tSN:c2\tLN:200\n" + rd("r1", "c1") + rd("r2", "c2") + rd("r3", "c1"))
+    out = tmp_path / "s.so"
+    r = _run("bam2so.py", "--infile", sam, "--fasta", fa, "--outfile", out)
+    assert r.returncode != 0 and "not sorted" in r.stderr
+    assert not out.exists() and not (tmp_path / "s.so.tmp").exists()
+
+
+def test_bam2so_soft_masked_reference_and_hard_clip(tmp_path):
+    pytest.importorskip("pysam")
+    fa = tmp_path / "g.fa"
+    fa.write_text(">c1\n" + ("acgt" * 10) + "\n")
+    sam = tmp_path / "s.sam"
+    sam.write_text("@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:c1\tLN:40\n" + "".join(
+        f"r{i}\t0\tc1\t1\t60\t{c}\t*\t0\t0\tACGTACGT\t" + "I" * 8 + "\n" for i, c in enumerate(["8M"] * 5 + ["4H8M"] * 5)))
+    out = tmp_path / "s.so"
+    r = _run("bam2so.py", "--infile", sam, "--fasta", fa, "--mc-snp", 2, "--outfile", out)
+    assert r.returncode == 0, r.stderr
+    assert [l for l in out.read_text().splitlines() if "\tsnp\t" in l] == []
+
+
+def test_so2plotable_name_clash_is_an_error(tmp_path):
+    so = tmp_path / "in.so"
+    so.write_text("".join(str(SeqEntry(n, [1.0] * 5, [0.0] * 5, [], [])) + "\n" for n in ("TE:1", "TE/1")))
+    r = _run("so2plotable.py", "--so", so, "--outdir", tmp_path / "pl")
+    assert r.returncode != 0 and "both map to" in r.stderr

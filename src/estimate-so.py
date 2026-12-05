@@ -67,19 +67,19 @@ def main():
     if not args.seqentry.is_file():
         parser.error(f"File not found: {args.seqentry}")
 
-    writer = Writer(str(args.outfile) if args.outfile else None)
+    with Writer(str(args.outfile) if args.outfile else None) as writer:
 
-    for se in SeqEntryReader(str(args.seqentry)):
-        cost = NormFactor.getCovStat(se, args.enddist, args.quantile)
-        topr = [se.seqname, str(len(se.cov))]
-        form = []
-        for c in cost:
-            if c is not None:
-                form.append(f"{c:.2f}")
-            else:
-                form.append("na")
-        topr.extend(form)
-        writer.write("\t".join(topr))
+        for se in SeqEntryReader(str(args.seqentry)):
+            cost = NormFactor.getCovStat(se, args.enddist, args.quantile)
+            topr = [se.seqname, str(len(se.cov))]
+            form = []
+            for c in cost:
+                if c is not None:
+                    form.append(f"{c:.2f}")
+                else:
+                    form.append("na")
+            topr.extend(form)
+            writer.write("\t".join(topr))
 
 
 if __name__ == "__main__":

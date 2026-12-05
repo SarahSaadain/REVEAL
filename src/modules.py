@@ -1,6 +1,7 @@
 from io import TextIOBase
 from collections import defaultdict
 import logging
+import os
 import re
 import numpy as np
 
@@ -80,11 +81,13 @@ def load_fasta(fafile):
 class Writer:
 
     def __init__(self,outfile):
+        # output goes to <outfile>.tmp and is renamed on a clean exit, so a crash never leaves a
+        # half-written file that looks valid (use as a context manager)
         self.outfile=outfile
         self.file_handle=None
         self.should_close=False
         if outfile is not None:
-            self.file_handle=open(outfile,"w")
+            self.file_handle=open(f"{outfile}.tmp","w")
             self.should_close=True
         
     def write(self,towrite:str):
@@ -100,6 +103,10 @@ class Writer:
             if self.should_close and self.file_handle is not None:
                 self.file_handle.close()
                 self.file_handle = None
+                if exc_type is None:
+                    os.replace(f"{self.outfile}.tmp", self.outfile)
+                else:
+                    os.unlink(f"{self.outfile}.tmp")
 
 class SeqEntryReader:
     """
@@ -137,6 +144,8 @@ class SeqEntryReader:
 
             line = line.rstrip('\n\r')
             line=line.strip()
+            if not line:  # skip empty lines
+                continue
             seqName=line.split("\t")[0]
             
 
@@ -152,7 +161,7 @@ class SeqEntryReader:
                 self._activeSeq=seqName
                 self._activeLines = [line]
                 return se
-            elif line:  # skip empty lines
+            else:
                 self._activeLines.append(line)
 
     def _open_file(self):
@@ -276,34 +285,8 @@ class NormFactor:
 
 
     @classmethod
-    def getNormalizationFactor(cls, filename:str, scg_suffix:str, min_end_distance: int, quanitle:int, window:int=0):
-        # compute the normalization factor from a seq-entry file (seq overview file so-file)
-        scgs=[]
-        for se in SeqEntryReader(filename):
-            if se.seqname.endswith(scg_suffix):
-                scgs.append(se)
-
-        if len(scgs)==0:
-            raise Exception("Cannot normalize without single copy genes")
-        normfactor=NormFactor.computeNormFactorForSe(scgs,min_end_distance,quanitle,window)
-        return normfactor
-
-    @classmethod
-    def getNormStats(cls, filename:str, scg_suffix:str, min_end_distance: int, quanitle:int, window:int=0):
-        # (factor, n_scg, zero_fraction); the factor is the raw SCG depth of the sample
-        scgs=[se for se in SeqEntryReader(filename) if se.seqname.endswith(scg_suffix)]
-        if len(scgs)==0:
-            raise Exception("Cannot normalize without single copy genes")
-        return NormFactor.computeNormStats(scgs,min_end_distance,quanitle,window)
-
-    @classmethod
-    def computeNormFactorForSe(cls, seqEntries: list, minDistance:int,quantile:int,window:int=0):
-        return NormFactor.computeNormStats(seqEntries,minDistance,quantile,window)[0]
-
-    @classmethod
-    def perScgDepths(cls, seqEntries: list, minDistance:int,quantile:int,window:int=0):
+    def perScgDepths(cls, seqEntries: list, minDistance:int,window:int=0):
         # ([(scg name, window median depth)], positions, zero positions) over the usable SCGs
-        assert quantile<50 and quantile>=0
         assert minDistance >=0
         depths=[]
         total_positions=0
@@ -322,8 +305,8 @@ class NormFactor:
         return depths, total_positions, zero_positions
 
     @classmethod
-    def computeNormStats(cls, seqEntries: list, minDistance:int,quantile:int,window:int=0):
-        depths,total_positions,zero_positions=NormFactor.perScgDepths(seqEntries,minDistance,quantile,window)
+    def computeNormStats(cls, seqEntries: list, minDistance:int,window:int=0):
+        depths,total_positions,zero_positions=NormFactor.perScgDepths(seqEntries,minDistance,window)
         per_scg_medians=[d for _,d in depths]
 
         if len(per_scg_medians)==0:
@@ -714,110 +697,76 @@ class SeqEntry:
 ####################################################################################
 
 
+_BASE_CODE = np.full(256, -1, dtype=np.int8)  # A,T,C,G -> 0..3, everything else -1 (column order of SNP)
+for _i, _b in enumerate(b"ATCG"):
+    _BASE_CODE[_b] = _i
+
+
 class SeqBuilder:
     def __init__(self,seq:str,seqname:str,minmapq:int):
         self.seq=seq
         self.seqlen=len(seq)
         self.seqname=seqname
-        self.snpar=[{'A':0,'T':0,'C':0,'G':0} for i in list(seq)]
-        self.covar=[0 for i in list(seq)]
-        self.ambcovar=[0 for i in list(seq)]
-        self.rawcovar=[0 for i in list(seq)]  # unweighted; SNP/indel frequencies use it, they are allele counts
+        self.snpar=np.zeros((self.seqlen,4),dtype=np.int32)  # columns A,T,C,G
+        self.covar=np.zeros(self.seqlen)
+        self.ambcovar=np.zeros(self.seqlen)
+        self.rawcovar=np.zeros(self.seqlen,dtype=np.int32)  # unweighted; SNP/indel frequencies use it, they are allele counts
         self.inscol=[]
         self.delcol=[]
         self.minmapq=minmapq
 
     def __parse_cigar(self,cigar: str):
         """Parse CIGAR string into list of (op, length) tuples."""
-        ops = []
-        i = 0
-        num = ""
-        while i < len(cigar):
-            if cigar[i].isdigit():
-                num += cigar[i]
-            else:
-                if num:
-                    ops.append((cigar[i], int(num)))
-                    num = ""
-            i += 1
-        return ops
-    
+        return [(op, int(n)) for n, op in re.findall(r"(\d+)(\D)", cigar)]
+
     def __add_coverage(self,refpos: int,ops,mapq:int,weight:float=1.0):
+        # only M/=/X add coverage; deletions and N add none (at the moment)
         rpos=refpos # 0-based everything
-        qpos=0
-        ### ref     ATTTAAACCCC---AAAA
-        ### que.    ATTT---CCCCTTTAAAA
-        ###             D      I
         for op, length in ops:
-            if op in ('H', 'S'):  # Hard/soft clip: consumes query only; does not add to coverage
-                qpos += length
-            elif op == 'I':  # Insertion: consumes query only; does not add to coverage
-                qpos += length
-            elif op in('D','N'):  # Deletion: consumes reference only; does add to coverage
-                for i in range(length):
-                    p=rpos+i
-                    if p>=self.seqlen:
-                        break
-                    self.covar[p]+=0 # should i add to coverage -> at moment no
-                    if mapq<self.minmapq:
-                        self.ambcovar[p]+=0 # should i add to coverage -> at moment no
+            if op in ('D','N'):
                 rpos += length
-            elif op in ('M', '=', 'X'):  # Match/mismatch: consumes both; adds coverage
-                for i in range(length):
-                    p=rpos+i
-                    if p>=self.seqlen:
-                        break
-                    self.covar[p]+=weight
-                    self.rawcovar[p]+=1
+            elif op in ('M', '=', 'X'):
+                end=min(rpos+length,self.seqlen)
+                if rpos<end:
+                    self.covar[rpos:end]+=weight
+                    self.rawcovar[rpos:end]+=1
                     if mapq<self.minmapq:
-                        self.ambcovar[p]+=weight
+                        self.ambcovar[rpos:end]+=weight
                 rpos += length
-                qpos += length
 
     def __add_indels(self,refpos:int,ops):
         rpos=refpos # 0-based everything
-        qpos=0
         ### ref     ATTTAAACCCC---AAAA
         ### que.    ATTT---CCCCTTTAAAA
         ###             D      I
         for op, length in ops:
-            if op in ('H', 'S'):  # Hard/soft clip: consumes query only; does not add to coverage
-                qpos += length
-            elif op == 'I':  # Insertion: consumes query only; does not add to coverage
+            if op == 'I':
                 self.inscol.append((rpos,length))
-                qpos += length
-            elif op in('D','N'):  # Deletion: consumes reference only; does add to coverage
+            elif op in('D','N'):
                 self.delcol.append((rpos,length))
                 rpos += length
-            elif op in ('M', '=', 'X'):  # Match/mismatch: consumes both
+            elif op in ('M', '=', 'X'):
                 rpos += length
-                qpos += length
 
     def __add_snps(self,refpos:int,ops,seq:str):
-        ### ref     ATTTAAACCCC---AAAA
-        ### que.    ATTT---CCCCTTTAAAA
         rpos=refpos # 0-based everything
         qpos=0
         for op, length in ops:
-            if op in ('H', 'S'):  # Hard/soft clip: consumes query only
-                qpos += length
-            elif op == 'I':  # Insertion: consumes query only
-                qpos += length
-            elif op in('D','N'):  # Deletion: consumes reference only
+            if op in ('S', 'I'):  # in the read sequence, not on the reference
+                qpos += length  # hard clip (H) is not in the read sequence
+            elif op in('D','N'):
                 rpos += length
-            elif op in ('M', '=', 'X'):  # Match/mismatch: consumes both
-                for i in range(length):
-                    base = seq[qpos + i]
-                    if base in 'ATCG':
-                        p=rpos+i
-                        if p>=self.seqlen:
-                            break
-                        self.snpar[p][base]+=1
+            elif op in ('M', '=', 'X'):
+                if len(seq) < qpos+length:
+                    raise ValueError(f"read sequence shorter than its CIGAR in {self.seqname}")
+                n=min(length,self.seqlen-rpos)
+                if n>0:
+                    codes=_BASE_CODE[np.frombuffer(seq[qpos:qpos+n].encode(),dtype=np.uint8)]
+                    ok=codes>=0
+                    self.snpar[np.arange(rpos,rpos+n)[ok],codes[ok]]+=1
                 rpos += length
                 qpos += length
-            # Ignore N (skipped reference), P (padding) if present
 
-    
     def add_read(self,refpos:int,cigar:str,mapq:int,seq:str,weight:float=1.0):
         # weight: GC-correction weight of the read (GCModel.weight); 1.0 means uncorrected
 
@@ -828,11 +777,12 @@ class SeqBuilder:
     
     def toSeqEntry(self,mcsnp,mfsnp,mcindel,mfindel):
         snplist=[]
-        for i,snp in enumerate(self.snpar):
+        for i in np.flatnonzero(self.rawcovar):
             refc=self.seq[i]
-            cov=self.rawcovar[i]
-            if isssnp(refc,snp,cov,mcsnp,mfsnp):
-                snpentry=SNP(self.seqname,i,refc,snp['A'],snp['T'],snp['C'],snp['G']) # 0-based snp position
+            cov=int(self.rawcovar[i])
+            a,t,c,g=(int(x) for x in self.snpar[i])
+            if isssnp(refc,{'A':a,'T':t,'C':c,'G':g},cov,mcsnp,mfsnp):
+                snpentry=SNP(self.seqname,int(i),refc,a,t,c,g) # 0-based snp position
                 snplist.append(snpentry)
         
         indellist=[]

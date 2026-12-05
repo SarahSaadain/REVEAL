@@ -223,10 +223,6 @@ def main():
     stats.to_csv(outfile, sep="\t", index=False)
     log.info("Stats written to %s  (%d sequences)", outfile, len(stats))
 
-    # pd.set_option("display.max_columns", None)
-    # pd.set_option("display.width", 200)
-    # pd.set_option("display.max_colwidth", 50)
-    # print(stats.to_string(index=False))
 
 
 if __name__ == "__main__":
