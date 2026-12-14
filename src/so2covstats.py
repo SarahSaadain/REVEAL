@@ -43,7 +43,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from modules import SeqEntryReader, window_means, window_median
+from cli import add_common_args, setup_logging
+from modules import SeqEntryReader, Writer, window_means, window_median
 
 log = logging.getLogger(__name__)
 
@@ -171,10 +172,6 @@ def bootstrap_ci(
 
 
 def main():
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
-    )
-
     parser = argparse.ArgumentParser(
         description="Compute per-sequence stats from a single .so file.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -200,7 +197,7 @@ def main():
         type=Path,
         metavar="FILE",
         default=None,
-        help="Output TSV file (default: <sample_id>.stats.tsv).",
+        help="Output TSV file (default: <sample_id>.covstats.tsv).",
     )
     parser.add_argument(
         "--window",
@@ -243,7 +240,9 @@ def main():
         help="Report from REVEAL normalize; adds the sample's raw SCG depth and depth class to every row.",
     )
 
+    add_common_args(parser)
     args = parser.parse_args()
+    setup_logging(args, to_stdout=False)
 
     if not args.so.is_file():
         parser.error(f"File not found: {args.so}")
@@ -271,7 +270,8 @@ def main():
         if "scg_cv" in rep.columns:  # reports from before 1.2.0 have none
             stats["scg_cv"] = rep.loc[0, "scg_cv"]
 
-    stats.to_csv(outfile, sep="\t", index=False)
+    with Writer(str(outfile)) as w:  # .tmp, renamed on success
+        stats.to_csv(w.file_handle, sep="\t", index=False)
     log.info("Stats written to %s  (%d sequences)", outfile, len(stats))
 
 

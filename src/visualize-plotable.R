@@ -2,66 +2,56 @@
 suppressPackageStartupMessages({
   library(tidyverse)
 })
-debug=FALSE
 log_scale=FALSE
 log_auto_threshold=NULL
 y_max_override=NULL
 bin_size=1L
 stats_files=NULL
 
-if(!debug)
-{
-    args <- commandArgs(trailingOnly = TRUE)
+args <- commandArgs(trailingOnly = TRUE)
 
-    # detect --log flag or --log=N threshold
-    log_arg <- args[grepl("^--log", args)]
-    args    <- args[!grepl("^--log", args)]
+# detect --log flag or --log=N threshold
+log_arg <- args[grepl("^--log", args)]
+args    <- args[!grepl("^--log", args)]
 
-    # detect --ymax=N
-    ymax_arg <- args[grepl("^--ymax=", args)]
-    args     <- args[!grepl("^--ymax=", args)]
-    if (length(ymax_arg) > 0) {
-      y_max_override <- as.numeric(sub("^--ymax=", "", ymax_arg[1]))
-    }
-
-    # detect --stats=FILE[,FILE...] (REVEAL covstats tables: copy number, interval, SCG depth)
-    stats_arg <- args[grepl("^--stats=", args)]
-    args      <- args[!grepl("^--stats=", args)]
-    if (length(stats_arg) > 0) {
-      stats_files <- strsplit(sub("^--stats=", "", stats_arg[1]), ",")[[1]]
-    }
-
-    # detect --bin=N (bin coverage into N-position windows to speed up plotting of long sequences)
-    bin_arg <- args[grepl("^--bin=", args)]
-    args    <- args[!grepl("^--bin=", args)]
-    if (length(bin_arg) > 0) {
-      bin_size <- as.integer(sub("^--bin=", "", bin_arg[1]))
-    }
-
-    if (length(log_arg) > 0) {
-      if (grepl("^--log=", log_arg[1])) {
-        # --log=N form: auto-switch if max coverage exceeds N
-        log_auto_threshold <- as.numeric(sub("^--log=", "", log_arg[1]))
-      } else {
-        # plain --log: always use log scale
-        log_scale <- TRUE
-      }
-    }
-
-    if (length(args) < 2) {
-      cat("Please provide an input file and an output file;\nUsage: Rscript visualize-plotable.R input.plotable output.png [--log] [--log=N] [--ymax=N]")
-      quit("no", 1)
-    }
-
-    file    <- args[1]
-    outfile <- args[2]
-}else{
-  rm(list = ls())
-  file      <- "/Users/robertkofler/gh/teplotter/test2/mdg1#LTR_Gypsy_te"
-  outdir    <- tempdir()
-  log_scale <- FALSE
-  log_auto_threshold <- NULL
+# detect --ymax=N
+ymax_arg <- args[grepl("^--ymax=", args)]
+args     <- args[!grepl("^--ymax=", args)]
+if (length(ymax_arg) > 0) {
+  y_max_override <- as.numeric(sub("^--ymax=", "", ymax_arg[1]))
 }
+
+# detect --stats=FILE[,FILE...] (REVEAL covstats tables: copy number, interval, SCG depth)
+stats_arg <- args[grepl("^--stats=", args)]
+args      <- args[!grepl("^--stats=", args)]
+if (length(stats_arg) > 0) {
+  stats_files <- strsplit(sub("^--stats=", "", stats_arg[1]), ",")[[1]]
+}
+
+# detect --bin=N (bin coverage into N-position windows to speed up plotting of long sequences)
+bin_arg <- args[grepl("^--bin=", args)]
+args    <- args[!grepl("^--bin=", args)]
+if (length(bin_arg) > 0) {
+  bin_size <- as.integer(sub("^--bin=", "", bin_arg[1]))
+}
+
+if (length(log_arg) > 0) {
+  if (grepl("^--log=", log_arg[1])) {
+    # --log=N form: auto-switch if max coverage exceeds N
+    log_auto_threshold <- as.numeric(sub("^--log=", "", log_arg[1]))
+  } else {
+    # plain --log: always use log scale
+    log_scale <- TRUE
+  }
+}
+
+if (length(args) < 2) {
+  cat("Please provide an input file and an output file;\nUsage: Rscript visualize-plotable.R input.plotable output.png [--log] [--log=N] [--ymax=N]")
+  quit("no", 1)
+}
+
+file    <- args[1]
+outfile <- args[2]
 
 #
 # some parameters; feel free to modify
@@ -275,8 +265,4 @@ if (nplots>1) {
   height<-2*(nplots)
 }
 
-if(!debug){
-  ggsave(outfile, plot = plo, width = width, height = height, dpi = dpi, limitsize = FALSE)
-}else{
-  plot(plo)
-}
+ggsave(outfile, plot = plo, width = width, height = height, dpi = dpi, limitsize = FALSE)

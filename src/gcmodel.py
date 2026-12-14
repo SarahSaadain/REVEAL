@@ -27,8 +27,8 @@ from pathlib import Path
 
 import pysam
 
-from modules import GCModel, fragment_span, usable_read
-from version import __version__
+from cli import add_common_args, setup_logging
+from modules import GCModel, Writer, fragment_span, usable_read
 
 log = logging.getLogger(__name__)
 _LOWER_TO_N = str.maketrans("acgtn", "NNNNN")
@@ -48,9 +48,6 @@ def region_fragments(aln, contig, start, end, mapqth):
 
 
 def main():
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
-    )
     parser = argparse.ArgumentParser(
         description="Fit a sample's GC model from genome reads, for bam2so --gc-model-in.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -106,10 +103,9 @@ def main():
         metavar="FILE",
         help="GC model TSV.",
     )
-    parser.add_argument(
-        "--version", action="version", version=f"%(prog)s {__version__}"
-    )
+    add_common_args(parser)
     args = parser.parse_args()
+    setup_logging(args, to_stdout=False)
 
     for f in (args.infile, args.fasta, args.bed):
         if not f.is_file():
@@ -151,7 +147,8 @@ def main():
         log.error(str(e))
         raise SystemExit(1)
     (log.warning if model.skipped else log.info)(model.summary())
-    args.outfile.write_text(model.to_tsv())
+    with Writer(str(args.outfile)) as w:  # .tmp, renamed on success
+        w.file_handle.write(model.to_tsv())
 
 
 if __name__ == "__main__":

@@ -40,45 +40,17 @@ Authors
 
 import argparse
 import logging
-import sys
 from pathlib import Path
 
 import pandas as pd
 
+from cli import add_common_args, setup_logging
+from compare_covstats import load_stats
+from modules import Writer
+
 log = logging.getLogger(__name__)
 
 PER_SAMPLE = ["cov", "indel_count", "indel_freq"]
-
-
-# ── loading ───────────────────────────────────────────────────────────────────
-
-
-def load_indelstats(files: list[Path]) -> pd.DataFrame:
-    frames = []
-    for fp in files:
-        if not fp.is_file():
-            log.error("File not found: %s", fp)
-            sys.exit(1)
-        log.info("Loading %s", fp.name)
-        frames.append(pd.read_csv(fp, sep="\t"))
-
-    combined = pd.concat(frames, ignore_index=True)
-    combined["indel_length"] = combined["indel_length"].astype("Int64")
-
-    dupes = combined.duplicated(
-        subset=["seqid", "pos", "type", "indel_length", "sampleid"]
-    )
-    if dupes.any():
-        log.warning(
-            "%d duplicate (seqid, pos, type, indel_length, sampleid) pairs — keeping first occurrence. "
-            "Re-run so2indelstats to fix the source files:\n%s",
-            int(dupes.sum()),
-            combined[dupes][
-                ["seqid", "pos", "type", "indel_length", "sampleid"]
-            ].to_string(index=False),
-        )
-        combined = combined[~dupes].reset_index(drop=True)
-    return combined
 
 
 # ── comparison ────────────────────────────────────────────────────────────────
@@ -154,11 +126,6 @@ def _print_summary(df: pd.DataFrame, outfile: Path) -> None:
 
 
 def main():
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s - %(levelname)s - %(message)s",
-    )
-
     parser = argparse.ArgumentParser(
         description="Compare per-position indel stats across samples.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -198,14 +165,19 @@ def main():
         ),
     )
 
+    add_common_args(parser)
     args = parser.parse_args()
+    setup_logging(args, to_stdout=False)
 
     if len(args.indelstats) < 2:
         parser.error("--indelstats requires at least two files to compare.")
 
     outfile = args.outfile or Path("comparison.indels.tsv")
 
-    long_df = load_indelstats(args.indelstats)
+    long_df = load_stats(
+        args.indelstats, ("seqid", "pos", "type", "indel_length"), allow_empty=True
+    )
+    long_df["indel_length"] = long_df["indel_length"].astype("Int64")
     samples = sorted(long_df["sampleid"].unique().tolist())
     log.info("Samples (%d): %s", len(samples), ", ".join(samples))
 
@@ -216,7 +188,8 @@ def main():
         wide = wide[wide["flagged"]]
         log.info("--flagged-only: %d / %d retained", len(wide), n_before)
 
-    wide.to_csv(outfile, sep="\t", index=False)
+    with Writer(str(outfile)) as w:  # .tmp, renamed on success
+        wide.to_csv(w.file_handle, sep="\t", index=False)
     log.info("Indel comparison → %s  (%d events)", outfile, len(wide))
     _print_summary(wide, outfile)
 

@@ -28,8 +28,6 @@ _PADTO = 9
 
 
 def format_col(topr: list) -> str:
-    if _PADTO == 0:
-        return "\t".join(topr)
     tf = []
     for i in range(_PADTO):
         if i < len(topr):
@@ -106,7 +104,6 @@ def resolve_bin_size(parsed, seq_len: int) -> int:
     for max_len, bin_size in parsed:
         if seq_len <= max_len:
             return bin_size
-    return 1  # unreachable if 'default' rule is present
 
 
 def main():

@@ -408,7 +408,7 @@ A tab-delimited format containing:
 - Coverage per position
 - Ambiguous coverage (low MAPQ reads)
 - SNP calls with per-base allele counts
-- Indel calls (insertions/deletions) with position, length, and count
+- Indel calls (insertions/deletions) with position, length, count and frequency (count / unweighted depth; files from before 1.2.0 have no frequency column and are still read)
 
 ### Plotable Format
 

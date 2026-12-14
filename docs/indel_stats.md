@@ -42,7 +42,7 @@ column to filter.
 | `cov` | Coverage at the position *immediately before* the indel start (matches the `toSeqEntry` convention in `modules.py`) |
 | `indel_length` | Length of the insertion or deletion in bp |
 | `indel_count` | Number of supporting reads |
-| `indel_freq` | `indel_count / cov` |
+| `indel_freq` | Supporting reads / unweighted read depth before the indel, as computed by `bam2so` (stored in the `.so`). Unaffected by `--gc-correct`. For `.so` files from before 1.2.0: `indel_count / cov` |
 
 > **Coverage note:** For both insertions and deletions, coverage is taken from
 > `cov[pos − 1]` (0-based), not `cov[pos]`. This matches how indel frequency
@@ -68,6 +68,8 @@ If no indels are found, an empty TSV with the correct headers is still written.
 
 Loads two or more `.indelstats.tsv` files and joins events across samples.
 One row per `(seqid, pos, type, indel_length)`.
+
+Each input file must have its own sample id. A sample id found in two files, or a row repeated within one, is an error (exit 1), as in `covcompare`.
 
 ### Join key
 

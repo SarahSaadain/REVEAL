@@ -41,6 +41,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from cli import add_common_args, setup_logging
+from modules import Writer
+
 log = logging.getLogger(__name__)
 
 # Per-sample columns to carry into the wide output
@@ -61,32 +64,45 @@ PER_SAMPLE_COLS = [
 # ── loading ───────────────────────────────────────────────────────────────────
 
 
-def load_stats(files: list[Path]) -> pd.DataFrame:
+def load_stats(
+    files: list[Path], keys: tuple = ("seqid",), allow_empty: bool = False
+) -> pd.DataFrame:
     """
-    Load and concatenate stats TSVs produced by so2covstats.py.
-    Each file must contain a 'sampleid' column; duplicate (seqid, sampleid)
-    combinations across files raise an error.
+    Load and concatenate per-sample stats TSVs (covstats, snpstats or indelstats).
+    Exits when a file is missing, has no rows (unless allow_empty), shares a sampleid
+    with an earlier file, or repeats a (keys..., sampleid) row.
     """
-    frames = []
+    frames, seen = [], set()
     for fp in files:
         if not fp.is_file():
             log.error("File not found: %s", fp)
             sys.exit(1)
         log.info("Loading %s", fp.name)
         df = pd.read_csv(fp, sep="\t")
-        if df.empty:
+        if df.empty and not allow_empty:
             log.error("File has no data rows: %s", fp)
             sys.exit(1)
+        # two files with one sample id would be merged into one sample without a trace
+        ids = set(df["sampleid"].astype(str))
+        if ids & seen:
+            log.error(
+                "Sample id(s) %s appear in more than one file (%s); give each sample its own --sample-id",
+                ", ".join(sorted(ids & seen)),
+                fp,
+            )
+            sys.exit(1)
+        seen |= ids
         frames.append(df)
 
     combined = pd.concat(frames, ignore_index=True)
 
-    # catch duplicate (seqid, sampleid) pairs early
-    dupes = combined.duplicated(subset=["seqid", "sampleid"])
+    subset = [*keys, "sampleid"]
+    dupes = combined.duplicated(subset=subset)
     if dupes.any():
         log.error(
-            "Duplicate (seqid, sampleid) pairs found:\n%s",
-            combined[dupes][["seqid", "sampleid"]].to_string(index=False),
+            "Duplicate (%s) rows found:\n%s",
+            ", ".join(subset),
+            combined[dupes][subset].to_string(index=False),
         )
         sys.exit(1)
 
@@ -214,10 +230,6 @@ def reorder_columns(df: pd.DataFrame, samples: list[str]) -> pd.DataFrame:
 
 
 def main():
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
-    )
-
     parser = argparse.ArgumentParser(
         description="Compare per-sequence stats across samples and flag sequences of interest.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -280,7 +292,9 @@ def main():
         ),
     )
 
+    add_common_args(parser)
     args = parser.parse_args()
+    setup_logging(args, to_stdout=False)
 
     if len(args.stats) < 2:
         parser.error("--stats requires at least two files to compare.")
@@ -303,7 +317,8 @@ def main():
         wide = wide[wide["flagged"]]
         log.info("--flagged-only: %d / %d sequences retained", len(wide), n_before)
 
-    wide.to_csv(outfile, sep="\t", index=False)
+    with Writer(str(outfile)) as w:  # .tmp, renamed on success
+        wide.to_csv(w.file_handle, sep="\t", index=False)
     log.info("Comparison written to %s  (%d sequences)", outfile, len(wide))
 
     # terminal preview: key columns only

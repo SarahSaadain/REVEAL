@@ -18,9 +18,9 @@ Output columns
   cov               coverage at this position
   refc              reference base
   A  T  C  G        absolute read counts for each base
-  A_freq .. G_freq  count / cov for each base
+  A_freq .. G_freq  count / (A+T+C+G) for each base
   major_alt         non-reference base with the highest count
-  major_alt_freq    major_alt count / cov
+  major_alt_freq    major_alt count / (A+T+C+G)
 
 Authors
 -------
@@ -29,12 +29,12 @@ Authors
 """
 
 import argparse
+import csv
 import logging
 from pathlib import Path
 
-import pandas as pd
-
-from modules import SeqEntryReader
+from cli import add_common_args, setup_logging
+from modules import SeqEntryReader, Writer
 
 log = logging.getLogger(__name__)
 
@@ -64,21 +64,21 @@ def _snp_records(se, sample_id: str) -> list[dict]:
     for snp in se.snplist:
         p = snp.pos  # 0-based
         c = cov[p] if p < len(cov) else 0.0
+        # frequencies over the base counts, not cov: with --gc-correct cov is weighted, counts are not
+        d = snp.ac + snp.tc + snp.cc + snp.gc
 
-        a_freq = round(snp.ac / c, 4) if c > 0 else 0.0
-        t_freq = round(snp.tc / c, 4) if c > 0 else 0.0
-        c_freq = round(snp.cc / c, 4) if c > 0 else 0.0
-        g_freq = round(snp.gc / c, 4) if c > 0 else 0.0
+        a_freq = round(snp.ac / d, 4) if d > 0 else 0.0
+        t_freq = round(snp.tc / d, 4) if d > 0 else 0.0
+        c_freq = round(snp.cc / d, 4) if d > 0 else 0.0
+        g_freq = round(snp.gc / d, 4) if d > 0 else 0.0
 
         alts = {
             b: cnt
             for b, cnt in (("A", snp.ac), ("T", snp.tc), ("C", snp.cc), ("G", snp.gc))
             if b != snp.refc and cnt > 0
         }
-        major_alt = max(alts, key=alts.get) if alts else pd.NA
-        major_alt_freq = (
-            round(alts[major_alt] / c, 4) if (major_alt is not pd.NA and c > 0) else 0.0
-        )
+        major_alt = max(alts, key=alts.get) if alts else ""
+        major_alt_freq = round(alts[major_alt] / d, 4) if (major_alt and d > 0) else 0.0
 
         records.append(
             {
@@ -103,49 +103,22 @@ def _snp_records(se, sample_id: str) -> list[dict]:
 
 
 def compute_snpstats(filepath: Path, sample_id: str, outfile: Path) -> int:
-    """Stream per-position SNP stats straight to outfile, one scaffold at a time.
-
-    Positions are only ever duplicated within a single scaffold's SNP list
-    (seqid already scopes them), so duplicates are detected per scaffold as
-    it's processed rather than across the whole file. This keeps memory
-    bounded by the largest single scaffold instead of the total SNP count
-    across the whole file, which otherwise dwarfs the input file size for
-    genomes with millions of SNPs.
-    """
+    """Stream per-position SNP stats to outfile, one scaffold at a time (memory: one scaffold).
+    Written to <outfile>.tmp and renamed at the end, so a failed run leaves no partial table."""
     n_written = 0
-    header_written = False
-    with open(outfile, "w") as out:
+    with Writer(str(outfile)) as w:
+        out = csv.DictWriter(
+            w.file_handle, fieldnames=_COLS, delimiter="\t", lineterminator="\n"
+        )
+        out.writeheader()
         for se in SeqEntryReader(str(filepath), need_ambcov=False):
             records = _snp_records(se, sample_id)
-            df = (
-                pd.DataFrame(records, columns=_COLS)
-                if records
-                else pd.DataFrame(columns=_COLS)
-            )
-            dupes = df.duplicated(subset=["seqid", "pos"])
-            if dupes.any():
-                log.warning(
-                    "%d duplicate (seqid, pos) positions for %s in %s — keeping first occurrence:\n%s",
-                    int(dupes.sum()),
-                    se.seqname,
-                    filepath.name,
-                    df[dupes][["seqid", "pos"]].to_string(index=False),
-                )
-                df = df[~dupes].reset_index(drop=True)
-            df.to_csv(out, sep="\t", index=False, header=not header_written)
-            header_written = True
-            n_written += len(df)
-        if not header_written:
-            pd.DataFrame(columns=_COLS).to_csv(out, sep="\t", index=False)
+            out.writerows(records)
+            n_written += len(records)
     return n_written
 
 
 def main():
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s - %(levelname)s - %(message)s",
-    )
-
     parser = argparse.ArgumentParser(
         description="Compute per-position SNP stats from a single .so file.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -170,7 +143,9 @@ def main():
         help="Output TSV (default: <sample_id>.snpstats.tsv).",
     )
 
+    add_common_args(parser)
     args = parser.parse_args()
+    setup_logging(args, to_stdout=False)
 
     if not args.so.is_file():
         parser.error(f"File not found: {args.so}")

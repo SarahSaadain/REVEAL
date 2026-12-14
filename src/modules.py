@@ -1,7 +1,7 @@
 import bisect
 import os
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from io import TextIOBase
 
 import numpy as np
@@ -242,34 +242,6 @@ class SeqEntryReader:
         self.close()
 
 
-def isssnp(refc, hash, cov, minc, minfreq):
-    # refc = A
-    # hash =
-    if cov == 0:
-        return False
-    if "A" != refc:
-        ac = hash["A"]
-        af = float(ac) / float(cov)
-        if ac >= minc and af >= minfreq:
-            return True
-    if "T" != refc:
-        tc = hash["T"]
-        tf = float(tc) / float(cov)
-        if tc >= minc and tf >= minfreq:
-            return True
-    if "C" != refc:
-        cc = hash["C"]
-        cf = float(cc) / float(cov)
-        if cc >= minc and cf >= minfreq:
-            return True
-    if "G" != refc:
-        gc = hash["G"]
-        gf = float(gc) / float(cov)
-        if gc >= minc and gf >= minfreq:
-            return True
-    return False
-
-
 ####################################################################################
 ##############             Normalization.                  #########################
 ####################################################################################
@@ -351,12 +323,6 @@ class NormFactor:
             zero_positions += int(np.count_nonzero(np.asarray(cov) == 0))
             depths.append((se.seqname, window_median(cov, window)))
         return depths, total_positions, zero_positions
-
-    @classmethod
-    def computeNormStats(cls, seqEntries: list, minDistance: int, window: int = 0):
-        return cls.normStatsFromDepths(
-            *NormFactor.perScgDepths(seqEntries, minDistance, window)
-        )
 
     @classmethod
     def normStatsFromDepths(
@@ -648,27 +614,38 @@ def window_means(cov, window: int):
 class Indel:
     @classmethod
     def parse(cls, e):
-        if len(e) != 5:
+        # 6th column (freq) since 1.2.0; older .so files have 5
+        if len(e) not in (5, 6):
             raise Exception(f"Cannot parse Indel {e}")
         ref, type, pos, length, count = e[0], e[1], int(e[2]), int(e[3]), float(e[4])
-        return Indel(ref, type, pos, length, count)
+        freq = float(e[5]) if len(e) == 6 else None
+        return Indel(ref, type, pos, length, count, freq)
 
-    def __init__(self, ref: str, type: str, pos: int, length: int, count):
+    def __init__(self, ref: str, type: str, pos: int, length: int, count, freq=None):
         self.ref = ref
         self.type = type  # ins or del
         self.pos = pos
         self.length = length
         self.count = count
+        # count / unweighted depth, from bam2so; the .so keeps no unweighted depth to recompute it
+        self.freq = freq
 
     def __str__(self):
-        # ref, type, pos, length, count
+        # ref, type, pos, length, count[, freq]
         tp = [self.ref, self.type, f"{self.pos}", f"{self.length}", f"{self.count:.2f}"]
+        if self.freq is not None:
+            tp.append(f"{self.freq:.4f}")
         tp = "\t".join(tp)
         return tp
 
     def normalize(self, normfactor: float):
         ni = Indel(
-            self.ref, self.type, self.pos, self.length, float(self.count) / normfactor
+            self.ref,
+            self.type,
+            self.pos,
+            self.length,
+            float(self.count) / normfactor,
+            self.freq,
         )
         return ni
 
@@ -823,8 +800,8 @@ class SeqBuilder:
         self.rawcovar = np.zeros(
             self.seqlen, dtype=np.int32
         )  # unweighted; SNP/indel frequencies use it, they are allele counts
-        self.inscol = []
-        self.delcol = []
+        self.inscol = Counter()  # (pos, length) -> reads
+        self.delcol = Counter()
         self.minmapq = minmapq
 
     def __parse_cigar(self, cigar: str):
@@ -852,10 +829,13 @@ class SeqBuilder:
         ### que.    ATTT---CCCCTTTAAAA
         ###             D      I
         for op, length in ops:
+            # like coverage, nothing past the reference end counts (reads an aligner did not clip)
             if op == "I":
-                self.inscol.append((rpos, length))
+                if rpos < self.seqlen:
+                    self.inscol[(rpos, length)] += 1
             elif op in ("D", "N"):
-                self.delcol.append((rpos, length))
+                if rpos < self.seqlen:
+                    self.delcol[(rpos, length)] += 1
                 rpos += length
             elif op in ("M", "=", "X"):
                 rpos += length
@@ -900,49 +880,33 @@ class SeqBuilder:
         )  # add snps; only cigar considered; mapq ignored
 
     def toSeqEntry(self, mcsnp, mfsnp, mcindel, mfindel):
-        snplist = []
-        for i in np.flatnonzero(self.rawcovar):
-            refc = self.seq[i]
-            cov = int(self.rawcovar[i])
-            a, t, c, g = (int(x) for x in self.snpar[i])
-            if isssnp(refc, {"A": a, "T": t, "C": c, "G": g}, cov, mcsnp, mfsnp):
-                snpentry = SNP(
-                    self.seqname, int(i), refc, a, t, c, g
-                )  # 0-based snp position
-                snplist.append(snpentry)
+        # SNP: a non-reference base with >= mcsnp reads and >= mfsnp of the unweighted depth
+        # (an N reference has no reference base, so every base counts)
+        raw = self.rawcovar
+        alt = self.snpar.copy()
+        refcode = _BASE_CODE[np.frombuffer(self.seq.encode(), dtype=np.uint8)]
+        known = np.flatnonzero(refcode >= 0)
+        alt[known, refcode[known]] = 0
+        # frequency only where the count passes: keeps the float array small on long sequences
+        cand = np.flatnonzero((alt >= mcsnp).any(axis=1) & (raw > 0))
+        ok = (alt[cand] >= mcsnp) & (alt[cand] / raw[cand, None] >= mfsnp)
+        snplist = [
+            SNP(self.seqname, int(i), self.seq[i], *(int(x) for x in self.snpar[i]))
+            for i in cand[ok.any(axis=1)]
+        ]  # 0-based snp position
 
         indellist = []
-        # INSERTIONS
-        tmp = defaultdict(int)
-        for ins in self.inscol:
-            tmp[ins] += 1
-        for ins, count in tmp.items():
-            pos = ins[0]  # -1 # position in ins is 0-based everything
-            cov = self.rawcovar[
-                max(pos - 1, 0)
-            ]  # pos==0: no base before insertion, use covar[0]
-            if cov == 0:
-                continue
-            insfreq = float(count) / float(cov)
-            if count >= mcindel and insfreq >= mfindel:
-                id = Indel(self.seqname, "ins", ins[0], ins[1], count)
-                indellist.append(id)
-
-        # DELETIONS; kept separate on purpose; in case I want to treat them differentially later
-        tmp = defaultdict(int)
-        for de in self.delcol:
-            tmp[de] += 1
-        for de, count in tmp.items():
-            pos = de[0]  # -1 # 0-based everything
-            cov = self.rawcovar[
-                max(pos - 1, 0)
-            ]  # pos==0: no base before deletion, use covar[0]
-            if cov == 0:
-                continue
-            defreq = float(count) / float(cov)
-            if count >= mcindel and defreq >= mfindel:
-                id = Indel(self.seqname, "del", de[0], de[1], count)
-                indellist.append(id)
+        for kind, events in (("ins", self.inscol), ("del", self.delcol)):
+            for (pos, length), count in events.items():
+                # depth of the base before the event; pos==0 has none, so use position 0
+                cov = self.rawcovar[max(pos - 1, 0)]
+                if cov == 0:
+                    continue
+                freq = float(count) / float(cov)
+                if count >= mcindel and freq >= mfindel:
+                    indellist.append(
+                        Indel(self.seqname, kind, pos, length, count, freq)
+                    )
 
         se = SeqEntry(self.seqname, self.covar, self.ambcovar, snplist, indellist)
         return se
@@ -1051,7 +1015,8 @@ class PlotableFormater:
                 startcov = float(
                     se.cov[max(startpos - 1, 0)]
                 )  # startcov at 5 = 6-1; startpos==0: no base before deletion, use cov[0]
-                endcov = float(se.cov[endpos])  # endcov at 9
+                # endcov at 9; a deletion that ends at the reference end uses its last base
+                endcov = float(se.cov[min(endpos, len(se.cov) - 1)])
 
                 # note startpos does not get PlottableFormat.offset on purpose! endpos needs offset
                 # desired startpos in 1-based = 6; endpos = 10

@@ -46,6 +46,8 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+from cli import add_common_args, setup_logging
+
 log = logging.getLogger(__name__)
 
 
@@ -258,10 +260,6 @@ def build_extra_args(
 
 
 def main():
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
-    )
-
     parser = argparse.ArgumentParser(
         description="Run visualize-plotable.R on .plotable files.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -362,7 +360,9 @@ def main():
         ),
     )
 
+    add_common_args(parser)
     args = parser.parse_args()
+    setup_logging(args, to_stdout=False)
 
     for f in args.stats or []:
         if not f.is_file():

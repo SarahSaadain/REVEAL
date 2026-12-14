@@ -153,6 +153,12 @@ def main():
 
     # upper-case: a soft-masked reference would otherwise make every read base look like a SNP
     reference_dict = {k: v.upper() for k, v in load_fasta(str(args.fasta)).items()}
+    # an empty record would give a .so entry with no coverage values, which no reader accepts
+    empty = [k for k, v in reference_dict.items() if not v]
+    if empty:
+        log.warning("Skipping empty FASTA record(s): %s", ", ".join(empty))
+        for k in empty:
+            del reference_dict[k]
 
     builder = None
     seen_sequences = set()

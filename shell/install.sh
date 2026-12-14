@@ -43,17 +43,9 @@ if [[ -f "$CONDA_PREFIX/bin/REVEAL" ]]; then
     rm -f "$CONDA_PREFIX/bin/REVEAL"
 fi
 
-# Copy scripts into the conda environment
-mkdir -p "$CONDA_PREFIX/lib/reveal"
-cp "$WD/src/"*.py "$CONDA_PREFIX/lib/reveal/"
-cp "$WD/src/"*.R  "$CONDA_PREFIX/lib/reveal/"
-
-# Create the REVEAL entry point
-cat > "$CONDA_PREFIX/bin/REVEAL" << 'EOF'
-#!/bin/bash
-exec python "$(dirname "$(dirname "$(realpath "$0")")")/lib/reveal/reveal.py" "$@"
-EOF
-chmod +x "$CONDA_PREFIX/bin/REVEAL"
+# Copy the scripts and write the REVEAL wrapper, the same way the conda package does;
+# the wrapper runs this environment's python even when another one is active
+(cd "$WD" && PREFIX="$CONDA_PREFIX" bash conda/build.sh)
 
 echo ""
 echo "Done! You can now run:"

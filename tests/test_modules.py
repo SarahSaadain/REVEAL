@@ -17,16 +17,21 @@ from modules import (
     SeqEntryReader,
     Writer,
     fragment_span,
-    isssnp,
     load_bed,
     load_fasta,
     window_median,
 )
 
 
+def _norm_stats(ses, min_distance, window=0):
+    return NormFactor.normStatsFromDepths(
+        *NormFactor.perScgDepths(ses, min_distance, window)
+    )
+
+
 def test_computeNormalization():
     ses = [SeqEntry("t", [10] * 10, [], [], []), SeqEntry("t", [2] * 10, [], [], [])]
-    nf = NormFactor.computeNormStats(ses, 0)[0]
+    nf = _norm_stats(ses, 0)[0]
     assert nf == 6, "test1"
 
     # median-of-medians: SCG1 median=10, SCG2 median=2, median-of-[10,2]=(10+2)/2=6
@@ -34,7 +39,7 @@ def test_computeNormalization():
         SeqEntry("t", [1, 10, 10, 10, 10, 10, 1], [], [], []),
         SeqEntry("t", [1, 2, 2, 2, 2, 2, 1], [], [], []),
     ]
-    nf = NormFactor.computeNormStats(ses, 0)[0]
+    nf = _norm_stats(ses, 0)[0]
     assert nf == 6, "test2"
 
 
@@ -47,7 +52,7 @@ def test_computeNormalization_insufficient_coverage_reports_zero_percentage():
     assert np.median(se.cov) == 0
 
     with pytest.raises(Exception) as excinfo:
-        NormFactor.computeNormStats([se], 0)[0]
+        _norm_stats([se], 0)[0]
 
     msg = str(excinfo.value)
     assert "insufficient coverage" in msg.lower()
@@ -60,7 +65,7 @@ def test_computeNormalization_all_scgs_truly_uncovered_reports_100_percent():
     ses = [SeqEntry("t", [0] * 10, [], [], []), SeqEntry("t", [0] * 5, [], [], [])]
 
     with pytest.raises(Exception) as excinfo:
-        NormFactor.computeNormStats(ses, 0)[0]
+        _norm_stats(ses, 0)[0]
 
     msg = str(excinfo.value)
     assert "insufficient coverage" in msg.lower()
@@ -72,10 +77,10 @@ def test_computeNormalization_end_distance_trims_before_median():
     # end-distance trimming must be applied before computing the per-gene median.
     se = SeqEntry("t", [0, 0, 1, 1, 1, 1, 0, 0], [], [], [])
 
-    nf_no_trim = NormFactor.computeNormStats([se], 0)[0]
+    nf_no_trim = _norm_stats([se], 0)[0]
     assert nf_no_trim == 0.5  # untrimmed median of [0,0,1,1,1,1,0,0]
 
-    nf_trimmed = NormFactor.computeNormStats([se], 2)[0]
+    nf_trimmed = _norm_stats([se], 2)[0]
     assert nf_trimmed == 1.0  # after trimming 2 positions off each end: [1,1,1,1]
 
 
@@ -91,8 +96,8 @@ def test_window_median_low_depth_not_stuck_on_integers():
         SeqEntry("a_scg", list(cov), [], [], []),
         SeqEntry("b_scg", list(cov), [], [], []),
     ]
-    assert NormFactor.computeNormStats(ses, 100, 0)[0] == 2
-    assert abs(NormFactor.computeNormStats(ses, 100, 250)[0] - 2.5) < 0.1
+    assert _norm_stats(ses, 100, 0)[0] == 2
+    assert abs(_norm_stats(ses, 100, 250)[0] - 2.5) < 0.1
 
 
 def test_window_median_edges():
@@ -283,7 +288,7 @@ def test_Seq_Builder_add():
     assert sb.snpar[3][1] == 1
     assert sb.snpar[6][0] == 0
     assert sb.snpar[6][2] == 1
-    assert sb.inscol[0] == (6, 3), f"got {sb.inscol[0]}"
+    assert list(sb.inscol) == [(6, 3)], f"got {sb.inscol}"
 
     # 123456---789012
     # 012345---678901
@@ -299,7 +304,7 @@ def test_Seq_Builder_add():
     assert sb.covar[9] == 1
     assert sb.covar[10] == 1
     assert sb.covar[11] == 1
-    assert sb.delcol[0] == (6, 3), f"got {sb.delcol[0]}"
+    assert list(sb.delcol) == [(6, 3)], f"got {sb.delcol}"
 
     sb.add_read(11, "3M", 5, "TTT")
 
@@ -480,24 +485,29 @@ def test_prepareIndelForPrint_deletion_at_position_zero():
     assert dele[0][5] == "1000.0"  # startcov must be cov[0], not cov[-1] (1399.0)
 
 
-def test_isssnp_zero_coverage_is_false():
-    assert isssnp("A", {"A": 0, "T": 0, "C": 0, "G": 0}, 0, 1, 0.1) is False
+def _snps_at(ref, bases, mc, mf):
+    """SNPs called at position 0 from one-base reads, as (pos, refc)."""
+    b = SeqBuilder(ref + "AA", "t", 5)
+    for x in bases:
+        b.add_read(0, "1M", 60, x)
+    return [(s.pos, s.refc) for s in b.toSeqEntry(mc, mf, 3, 0.01).snplist]
 
 
-def test_isssnp_true_when_count_and_freq_thresholds_met():
-    hash = {"A": 0, "T": 5, "C": 0, "G": 0}
-    assert isssnp("A", hash, 10, 2, 0.1) is True
-
-
-def test_isssnp_false_below_freq_threshold():
-    hash = {"A": 0, "T": 1, "C": 0, "G": 0}
-    assert isssnp("A", hash, 100, 1, 0.5) is False
-
-
-def test_isssnp_ref_base_never_counted():
-    # even with high count/freq, the reference base itself is never called a SNP
-    hash = {"A": 50, "T": 0, "C": 0, "G": 0}
-    assert isssnp("A", hash, 50, 1, 0.1) is False
+@pytest.mark.parametrize(
+    "ref,bases,mc,mf,want",
+    [
+        ("A", "", 1, 0.1, []),  # no coverage
+        ("A", "T" * 5 + "A" * 5, 2, 0.1, [(0, "A")]),  # count and frequency met
+        ("A", "T" + "A" * 99, 1, 0.5, []),  # below the frequency
+        ("A", "T" * 4 + "A" * 96, 5, 0.01, []),  # below the count
+        ("A", "A" * 50, 1, 0.1, []),  # the reference base is never a SNP
+        ("A", "T" * 3 + "A" * 27, 3, 0.1, [(0, "A")]),  # 3/30 is exactly 0.1
+        ("N", "A" * 5, 5, 0.1, [(0, "N")]),  # N reference: every base is an allele
+        ("A", "N" * 10 + "T", 1, 0.1, []),  # N reads count in depth: 1/11 < 0.1
+    ],
+)
+def test_snp_call_thresholds(ref, bases, mc, mf, want):
+    assert _snps_at(ref, bases, mc, mf) == want
 
 
 def test_writer_writes_to_file(tmp_path):
@@ -530,7 +540,7 @@ def _file_factor(path):
     scgs = [se for se in SeqEntryReader(path) if se.seqname.endswith("_scg")]
     if not scgs:
         raise Exception("no SCGs")
-    return NormFactor.computeNormStats(scgs, 0)[0]
+    return _norm_stats(scgs, 0)[0]
 
 
 def test_getNormalizationFactor_reads_scgs_from_file(tmp_path):
@@ -732,7 +742,7 @@ def test_norm_stats_returns_depth_and_zero_fraction():
         SeqEntry(f"g{i}_scg", np.array([0.0, 2.0, 2.0, 2.0]), np.zeros(4), [], [])
         for i in range(3)
     ]
-    factor, n_scg, zero_frac = NormFactor.computeNormStats(ses, 0, 0)
+    factor, n_scg, zero_frac = _norm_stats(ses, 0, 0)
     assert factor == 2 and n_scg == 3 and zero_frac == 0.25
 
 
@@ -770,7 +780,7 @@ def test_computeNormalization_one_spiked_scg_does_not_move_factor():
         s = w * 250 + int(rng.integers(0, 125))
         bad[s : s + 125] = 2300
     ses.append(SeqEntry("t", bad.tolist(), [], [], []))
-    nf = NormFactor.computeNormStats(ses, 0, 250)[0]
+    nf = _norm_stats(ses, 0, 250)[0]
     assert 4 < nf < 7
 
 
@@ -1057,7 +1067,7 @@ def test_computeNormalization_most_scgs_at_zero_raises_clear_error():
         SeqEntry("t", [5] * 1000, [], [], [])
     ]
     with pytest.raises(Exception, match="Insufficient coverage"):
-        NormFactor.computeNormStats(ses, 0, 250)[0]
+        _norm_stats(ses, 0, 250)[0]
 
 
 def test_gcmodel_from_tsv_rejects_garbage():
@@ -1406,3 +1416,215 @@ def test_plot_exits_nonzero_when_r_fails(tmp_path, monkeypatch):
         lambda *a, **k: subprocess.CompletedProcess(a, 0, b"", b""),
     )
     plot.single_file_mode(f, tmp_path / "out")  # success: no exit
+
+
+def test_read_past_reference_end_does_not_crash_bam2so_or_plotable():
+    # 20 bp reference; both reads run past its end (an aligner that does not clip them)
+    b = SeqBuilder("A" * 20, "t", 5)
+    for _ in range(5):
+        b.add_read(15, "7M1I3M", 60, "A" * 11)  # insertion at 22, past the end
+        b.add_read(
+            15, "3M2D3M", 60, "A" * 6
+        )  # deletion 18-20, ends at the reference end
+    se = b.toSeqEntry(5, 0.1, 3, 0.01)
+    assert [(i.type, i.pos, i.length) for i in se.indellist] == [("del", 18, 2)]
+    rows = PlotableFormater.prepareForPrint(se, "x", load_bed(None), None)
+    dels = [r for r in rows if r[2] == "del"]
+    assert dels == [["t", "x", "del", "18", "21", "10.0", "5.0", "5"]]
+
+
+def test_snpstats_frequency_ignores_gc_weights(tmp_path):
+    # GC-corrected .so: 8 reads weigh 5 in coverage, but SNP counts stay unweighted (4 A, 4 T)
+    from so2snpstats import compute_snpstats
+
+    se = SeqEntry(
+        "te", np.full(20, 5.0), np.zeros(20), [SNP("te", 10, "A", 4, 4, 0, 0)], []
+    )
+    so, out = tmp_path / "s.so", tmp_path / "s.tsv"
+    so.write_text(str(se) + "\n")
+    compute_snpstats(so, "s", out)
+    head, row = [r.split("\t") for r in out.read_text().splitlines()]
+    got = dict(zip(head, row))
+    assert (got["A_freq"], got["T_freq"], got["major_alt"], got["major_alt_freq"]) == (
+        "0.5",
+        "0.5",
+        "T",
+        "0.5",
+    )
+
+
+def test_indelstats_frequency_ignores_gc_weights_and_survives_normalize(tmp_path):
+    from so2indelstats import compute_indelstats
+
+    b = SeqBuilder("A" * 20, "te", 5)
+    for _ in range(10):  # every read carries the insertion, each weighs 0.5
+        b.add_read(0, "5M2I5M", 60, "A" * 12, weight=0.5)
+    so, out = tmp_path / "s.so", tmp_path / "s.tsv"
+    so.write_text(str(b.toSeqEntry(5, 0.1, 3, 0.01).normalize(2.0)) + "\n")
+    compute_indelstats(so, "s", out)
+    head, row = [r.split("\t") for r in out.read_text().splitlines()]
+    assert dict(zip(head, row))["indel_freq"] == "1.0"
+
+
+def test_indel_line_without_frequency_still_parses():
+    # .so files from before the frequency column
+    i = Indel.parse(["te", "ins", "5", "2", "3.00"])
+    assert (i.pos, i.length, i.count, i.freq) == (5, 2, 3.0, None)
+
+
+def test_bam2so_skips_empty_fasta_record_so_output_stays_readable(tmp_path):
+    pytest.importorskip("pysam")
+    fa = tmp_path / "g.fa"
+    fa.write_text(">empty\n>c1\n" + "ACGT" * 10 + "\n")
+    sam = tmp_path / "s.sam"
+    sam.write_text(
+        "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:c1\tLN:40\n"
+        + f"r1\t0\tc1\t1\t60\t8M\t*\t0\t0\tACGTACGT\t{'I' * 8}\n"
+    )
+    out = tmp_path / "s.so"
+    r = _run("bam2so.py", "--infile", sam, "--fasta", fa, "--outfile", out)
+    assert r.returncode == 0, r.stderr
+    assert "empty" in r.stderr  # warned by name
+    assert [se.seqname for se in SeqEntryReader(str(out))] == ["c1"]
+
+
+@pytest.mark.parametrize(
+    "stats,compare,flag",
+    [
+        ("so2snpstats.py", "compare_snpstats.py", "--snpstats"),
+        ("so2indelstats.py", "compare_indelstats.py", "--indelstats"),
+    ],
+)
+def test_compare_refuses_two_files_with_the_same_sample_id(
+    tmp_path, stats, compare, flag
+):
+    outs = []
+    for i, shift in enumerate((0, 2)):
+        so, out = tmp_path / f"{i}.so", tmp_path / f"{i}.tsv"
+        _smoke_so(so, shift)
+        assert (
+            _run(stats, "--so", so, "--sample-id", "s", "--outfile", out).returncode
+            == 0
+        )
+        outs.append(out)
+    res = tmp_path / "cmp.tsv"
+    r = _run(compare, flag, *outs, "--outfile", res)
+    assert r.returncode == 1 and "sample" in r.stderr.lower()
+    assert not res.exists()
+
+
+def test_compare_snps_flags_gain_flip_and_freq_shift():
+    import pandas as pd
+
+    from compare_snpstats import compare_snps
+
+    def row(s, pos, alt, f):
+        base = {
+            "A": 0,
+            "T": 0,
+            "C": 0,
+            "G": 0,
+            "A_freq": 0,
+            "T_freq": 0,
+            "C_freq": 0,
+            "G_freq": 0,
+        }
+        return {
+            "seqid": "te",
+            "pos": pos,
+            "sampleid": s,
+            "cov": 10,
+            "refc": "A",
+            **base,
+            "major_alt": alt,
+            "major_alt_freq": f,
+        }
+
+    long = pd.DataFrame(
+        [
+            row("s1", 1, "T", 0.5),
+            row("s2", 1, "T", 0.5),  # same in both: no flag
+            row("s1", 2, "T", 0.5),
+            row("s2", 2, "G", 0.5),  # other major allele: flip
+            row("s1", 3, "T", 0.9),  # only in s1: gain, 0.9 - 0 shift
+            row("s1", 4, "T", 0.1),
+            row("s2", 4, "T", 0.95),  # 0.85 swing
+        ]
+    )
+    got = compare_snps(long, ["s1", "s2"], 0.8).set_index("pos")["flag"].to_dict()
+    assert got == {
+        1: "",
+        2: "SNP_FLIP",
+        3: "SNP_GAIN|SNP_FREQ_SHIFT",
+        4: "SNP_FREQ_SHIFT",
+    }
+
+
+def test_compare_indels_flags_gain_and_freq_shift_per_length():
+    import pandas as pd
+
+    from compare_indelstats import compare_indels
+
+    def row(s, length, f):
+        return {
+            "seqid": "te",
+            "pos": 10,
+            "sampleid": s,
+            "type": "ins",
+            "cov": 10,
+            "indel_length": length,
+            "indel_count": 5,
+            "indel_freq": f,
+        }
+
+    long = pd.DataFrame(
+        [
+            row("s1", 2, 0.5),
+            row("s2", 2, 0.4),  # same event, small shift: no flag
+            row("s1", 3, 0.9),  # other length at the same position, s1 only
+        ]
+    )
+    got = (
+        compare_indels(long, ["s1", "s2"], 0.8)
+        .set_index("indel_length")["flag"]
+        .to_dict()
+    )
+    assert got == {2: "", 3: "INDEL_GAIN|INDEL_FREQ_SHIFT"}
+
+
+@pytest.mark.parametrize(
+    "cmd", ["so2snpstats.py", "so2indelstats.py", "so2covstats.py"]
+)
+def test_stats_command_that_fails_midway_leaves_no_output(tmp_path, cmd):
+    so, out = tmp_path / "s.so", tmp_path / "s.tsv"
+    _smoke_so(so)
+    with open(so, "a") as f:
+        f.write("broken\tcov\t1 2 3\n")  # no ambcov line: parsing this record fails
+    r = _run(cmd, "--so", so, "--sample-id", "s", "--outfile", out)
+    assert r.returncode != 0
+    assert not out.exists() and not Path(f"{out}.tmp").exists()
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "bam2so",
+        "gcmodel",
+        "normalize",
+        "estimate",
+        "so2plotable",
+        "plot",
+        "covstats",
+        "covcompare",
+        "snpstats",
+        "snpcompare",
+        "indelstats",
+        "indelcompare",
+    ],
+)
+def test_every_subcommand_has_version_and_log_level(cmd):
+    from version import __version__
+
+    r = _run("reveal.py", cmd, "--version")
+    assert r.returncode == 0 and __version__ in r.stdout, (cmd, r.stderr)
+    assert "--log-level" in _run("reveal.py", cmd, "--help").stdout, cmd
