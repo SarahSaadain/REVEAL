@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: "If you use REVEAL in your research, please cite the paper below."
+title: "REVEAL: Read-based Estimation and Visualization of Element Abundance and Loci"
+abstract: "Converts BAM/SAM alignments to sequence overview format, with SNP and indel detection, coverage normalization and copy-number estimates of transposable elements, genes and other features."
+type: software
+license: MIT
+repository-code: "https://github.com/SarahSaadain/REVEAL"
+authors:
+  - family-names: Kofler
+    given-names: Robert
+  - family-names: Saadain
+    given-names: Sarah
+preferred-citation:
+  type: article
+  title: "pastForward: a Snakemake pipeline for ancient and historical DNA with eukaryote-wide taxonomic screening and tracking of copy-number variation"
+  journal: bioRxiv
+  year: 2026
+  doi: 10.64898/2026.08.07.743613
+  authors:
+    - family-names: Saadain
+      given-names: Sarah
+    - family-names: Kapun
+      given-names: Martin
+    - family-names: Kofler
+      given-names: Robert
