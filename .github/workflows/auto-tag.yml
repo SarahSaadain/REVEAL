@@ -19,7 +19,7 @@ jobs:
       # dry run: only work out the next tag; it is created below, on the commit that carries the version
       - name: Compute next version
         id: tag
-        uses: mathieudutour/github-tag-action@v6.2
+        uses: mathieudutour/github-tag-action@v7
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           default_bump: false
