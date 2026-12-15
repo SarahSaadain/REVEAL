@@ -28,7 +28,7 @@ If you want to use REVEAL as part of a automated pipeline, check out [pastForwar
 
 ### Requirements
 
-- Python 3.7+
+- Python 3.10+
 - pysam
 - R + tidyverse (for visualization)
 - conda (recommended)
@@ -78,6 +78,7 @@ usage: REVEAL [-h] <subcommand> ...
 
 Subcommands:
   bam2so        Convert BAM/SAM → .so (sequence overview)
+  gcmodel       Fit a sample's GC model from genome reads
   normalize     Normalize .so coverage to single-copy genes
   estimate      Estimate per-entry coverage statistics
   so2plotable   Convert .so → R-plottable format
@@ -117,6 +118,58 @@ REVEAL bam2so \
 - `--outfile`: Output SO file; if omitted, prints to stdout
 - `--log-level`: Logging verbosity, one of DEBUG, INFO, WARNING, ERROR, CRITICAL (default: INFO)
 
+**GC-bias correction (optional, off by default):**
+- `--gc-correct`: Learn the sample's GC bias from the reads on the single-copy genes and weight each read by the inverse of the bias at its fragment's GC. Coverage becomes fractional; SNP and indel counts and frequencies stay unweighted
+- `--gc-model-in FILE`: Apply a GC model from `REVEAL gcmodel` or an earlier `--gc-correct` run instead of fitting one. The model must come from the same sample. Implies `--gc-correct`
+- `--scg-end`: Suffix that identifies single-copy genes for the fit (default: `_scg`)
+- `--gc-max-weight`: Upper limit of a read's weight (default: 5)
+- `--gc-model FILE`: Where to write the fitted model (default: `<outfile>.gcmodel.tsv`)
+
+How the model works:
+- Reads are binned by fragment GC in 2 % bins. Each bin's factor is observed fragments over possible start positions, smoothed across neighbouring bins.
+- Multi-copy stretches inside SCGs are masked before fitting.
+- Reads at a GC with too little SCG support get weight 1, not an extrapolated correction.
+- With fewer than 5000 usable SCG fragments the correction is skipped with a warning and the output is uncorrected.
+
+With `--outfile`, a corrected run also writes `<outfile>.gcreads.tsv` with one row per sequence:
+
+| column | meaning |
+|--------|---------|
+| `seqid` | sequence name |
+| `reads` | reads on the sequence |
+| `mean_weight` | mean GC weight of those reads |
+| `frac_outside_scg_gc` | share of reads at a GC the SCGs do not cover; these reads are not corrected |
+
+A high `frac_outside_scg_gc` means the copy number of that sequence is not GC-corrected. This is common for AT-rich features when the SCGs are GC-rich. Use `REVEAL gcmodel` for those.
+
+---
+
+### 1b. Fit the GC Model from Genome Regions
+
+```bash
+REVEAL gcmodel \
+  --infile sample_on_genome.bam \
+  --fasta genome.fa \
+  --bed regions.bed \
+  --outfile sample.gcmodel.tsv
+
+REVEAL bam2so --infile lib.bam --fasta library.fa --gc-model-in sample.gcmodel.tsv --outfile lib.so
+```
+
+This fits the same model as `--gc-correct`, but from reads on genome regions, which can span a wider GC range than the SCGs.
+- Use unique, single-copy regions. Leave out repeats, N stretches and sex chromosomes.
+- Each BED region is treated as its own sequence. Only fragments that lie fully inside a region count.
+- Keep the BED to a few tens of Mb, because the fit scans every region once per fragment length.
+
+**Parameters:**
+- `--infile`: Indexed BAM or CRAM of the sample's reads on the genome (required)
+- `--fasta`: Indexed genome FASTA the reads were mapped to (required)
+- `--bed`: Regions to learn from (chrom, start, end; 0-based) (required)
+- `--mapqth`: Minimum mapping quality (default: 5, as bam2so)
+- `--mask-lower`: Treat soft-masked (lower-case) bases as N, so repeats are left out
+- `--min-fragments`: Skip the model (all weights 1) below this many fragments (default: 5000)
+- `--outfile`: GC model TSV (required)
+
 ---
 
 ### 2. Normalize Coverage by Single-Copy Genes
@@ -126,7 +179,7 @@ REVEAL normalize \
   --so input.so \
   --scg-end _scg \
   --end-distance 100 \
-  --exclude-quantile 25 \
+  --window 250 \
   --outfile normalized.so
 ```
 
@@ -134,7 +187,9 @@ REVEAL normalize \
 - `--so`: Input SO file (required)
 - `--scg-end`: Suffix used to identify single-copy genes (default: `_scg`)
 - `--end-distance`: Number of bases to exclude from sequence ends during normalization (default: 100)
-- `--exclude-quantile`: Exclude this percentage of extreme coverage values from both ends of the distribution (default: 25)
+- `--exclude-quantile`: Ignored (the factor is the median of window medians); accepted so old command lines still run
+- `--window`: Window size in bp for the SCG window median (default: 250). `0` gives the plain median (old behaviour). See [Copy number and sequencing depth](#copy-number-and-sequencing-depth).
+- `--min-depth`: Reject samples whose raw SCG depth is below this value (default: 0.5). The command exits with status 1 and writes no normalized output; the report is still written. `0` disables the filter. See [validation](docs/validation.md#5-thinning-tests-source-of-the-low-depth-bias-and-the-95--interval)
 - `--outfile`: Output file; if omitted, prints to stdout
 - `--log-level`: Logging verbosity (default: INFO)
 
@@ -258,6 +313,93 @@ Rscript src/visualize-plotable.R sequences.plotable output.png --log=1000
 
 ---
 
+## Copy number and sequencing depth
+
+Full validation with figures: [docs/validation.md](docs/validation.md).
+
+### How copy number is computed
+
+Copy number is feature depth divided by SCG depth.
+Both depths use the same statistic, the window median.
+The sequence is cut into consecutive windows of 250 bp.
+REVEAL takes the mean depth of each window.
+The window median is the median of these window means.
+A last window shorter than half the window size is dropped.
+A sequence shorter than one window uses its plain mean.
+For SCGs, `--end-distance` bp are removed at each end first.
+The SCG factor is the median of the window medians over all SCGs.
+The feature value is `median_cov` from `REVEAL covstats`.
+Set the window size with `--window` in `REVEAL normalize` and `REVEAL covstats`.
+Use the same value in both.
+`--window 0` gives the plain median of per-position depths.
+This reproduces results of older REVEAL versions.
+
+Why windows?
+At low depth, per-position depths are small integers.
+A plain median then sticks to an integer, such as 2 or 3.
+This biases copy numbers, mostly upward.
+Window means are not stuck on integers.
+A plain mean is not used either.
+Repeats inside an SCG inflate a mean.
+Genes can also have uneven depth along their length.
+The window median stays robust as long as repeats or high-depth parts cover less than half of the windows.
+
+### Effect of sample depth
+
+The depth that matters is the mean SCG depth.
+This is the raw SCG depth of the sample, before normalization.
+We tested REVEAL on a *D. melanogaster* TE library (133 TEs) and on dog *AMY2B*.
+We compared subsamples of the reads with the full data.
+We also compared simulated reads with the copy number in the assembly.
+
+| SCG depth | Old median: worst shift vs full data | Window median (250 bp) |
+|---|---|---|
+| below 1x (tested to 0.25x) | up to +94 % (Dmel), +113 % (dog) | within 6 % (Dmel), 12 % (dog) |
+| 1-3x | -7 to +36 % | within 7 % (Dmel), 12 % (dog) |
+| 3x or more | -3 to +11 % | within 4 % (Dmel) |
+
+With the window median, at least 98 % of Dmel TEs are within 20 % of the full-data value at 3x or more.
+At 1-3x at least 89 % are, and below 1x at least 94 %.
+With the old median, below 3x only 2-9 % are.
+At normal depth, accuracy against the assembly copy number is unchanged.
+
+Recommendations:
+- Aim for at least 1x SCG depth. Compare samples at different depths with care below 3x.
+- Below 1x, estimates are biased upward and noisier per feature. Below 0.5x, do not use them.
+- Samples with no SCG coverage are refused (normalization factor is zero).
+
+### How accurate is each result?
+
+REVEAL reports this in three places:
+- `REVEAL normalize` logs the raw SCG depth and writes it to `<outfile>.report.tsv`, with a depth class (`>=3x`, `1-3x`, `<1x`) and `scg_cv`, the coefficient of variation of the per-SCG depths. Below 1x it logs a warning. `<outfile>.scg_spread.tsv` lists the depth of every SCG (absolute and relative to the factor), to see whether one gene drives the factor.
+- `REVEAL covstats --norm-report <report>` copies the depth and class into every row. It also adds `cn_lo` and `cn_hi`, a 95 % bootstrap interval for each copy number.
+- `REVEAL plot --stats <covstats.tsv>` draws the copy number as a dashed line with its interval as a band, and labels the SCG depth.
+
+The interval measures noise: low depth, short features, patchy coverage and disagreeing SCGs.
+It does not cover the biases listed below.
+On reads thinned from 13 real samples, the interval contained the full-data value for 96 % of features at 1-3x and 98 % at 3x or more.
+Below 1x it is too narrow, because the estimates there run high (see below).
+
+### Why copy numbers rise at low depth
+
+At low depth, most SCG windows hold only 0, 1 or 2 reads.
+Their median falls below the true depth, so the SCG factor is too low.
+Dividing by a factor that is too low pushes copy numbers up.
+Multi-copy features are measured well themselves, so they carry the full error.
+Features near one copy are sparse too, and their own error partly cancels it.
+In thinning tests, multi-copy TEs read about 10-12 % high at 0.5-1x SCG depth and about 5-7 % high at 1-3x.
+Below 0.5x the error grows quickly.
+The guard refuses a sample only when the SCG factor is 0, which with the window median almost never happens.
+Details: [docs/validation.md](docs/validation.md#5-thinning-tests-source-of-the-low-depth-bias-and-the-95--interval).
+
+### Known limits
+
+- Short, damaged (ancient) reads underestimate TE copy number by about 12-15 % in *D. melanogaster*. Old, diverged copies attract few short reads.
+- Copies more than about 10 % diverged from the consensus are largely missed.
+- The window median fails if repeats cover more than half of an SCG. The old median failed in the same case.
+
+---
+
 ## File Formats
 
 ### Sequence Overview (SO) Format
@@ -266,7 +408,7 @@ A tab-delimited format containing:
 - Coverage per position
 - Ambiguous coverage (low MAPQ reads)
 - SNP calls with per-base allele counts
-- Indel calls (insertions/deletions) with position, length, and count
+- Indel calls (insertions/deletions) with position, length, count and frequency (count / unweighted depth; files from before 1.2.0 have no frequency column and are still read)
 
 ### Plotable Format
 
@@ -375,7 +517,7 @@ Main conversion pipeline:
 
 ### `normalize-so.py`
 
-Normalizes coverage using the mean coverage of SCGs across the middle of each sequence (excluding ends and extreme quantiles).
+Normalizes coverage to SCG depth. The normalization factor is the median of the per-SCG window medians, after excluding the sequence ends. See [Copy number and sequencing depth](#copy-number-and-sequencing-depth).
 
 ### `estimate-so.py`
 
@@ -402,8 +544,31 @@ Central dispatcher. All subcommands (`bam2so`, `normalize`, `estimate`, `so2plot
 Unit tests live in `tests/` and cover `modules.py`. Run them with:
 
 ```bash
-pip install pytest numpy
+pip install pytest numpy pysam
 pytest
+```
+
+### Synthetic test data
+
+`tests/synthetic.py` builds a small data set with a known truth: 20 single-copy genes (`_scg`), TEs with copy numbers 0, 1, 5, 20 and 100, and one SNP at 50 % frequency. Reads are written to a BAM at their true positions, so no aligner is needed. `tests/test_synthetic.py` runs `bam2so`, `normalize`, `estimate` and `snpstats` on it and checks the copy numbers and the SNP.
+
+To check an installation by hand:
+
+```bash
+python tests/synthetic.py synth/            # writes ref.fa, sample.bam, truth.tsv
+REVEAL bam2so --infile synth/sample.bam --fasta synth/ref.fa --outfile synth/raw.so
+REVEAL normalize --so synth/raw.so --outfile synth/norm.so
+REVEAL estimate --so synth/norm.so          # mean coverage per sequence = copy number; compare with truth.tsv
+```
+
+Use `--depth` and `--seed` to change the single-copy depth and the random reads.
+
+### Golden-output regression
+
+`tests/test_golden.py` runs the same pipeline (plus `covstats` and `indelstats`) and compares the normalize report, SCG spread, estimate, covstats, snpstats and indelstats files with the stored copies in `tests/golden/`. Numbers must match to a relative 1e-6. A failure means the output changed. If the change is intended, review the diff, refresh and commit:
+
+```bash
+UPDATE_GOLDEN=1 pytest tests/test_golden.py
 ```
 
 ---
@@ -423,7 +588,7 @@ pytest
 
 3. **Threshold tuning**: Adjust `--mc-snp`, `--mf-snp`, etc. based on coverage depth and expected variation rates.
 
-4. **Single-copy genes**: If normalizing, ensure your reference includes sequences with the `_scg` suffix (or your chosen `--scg-end`); coverage is normalized to the mean coverage of these sequences.
+4. **Single-copy genes**: If normalizing, ensure your reference includes sequences with the `_scg` suffix (or your chosen `--scg-end`); coverage is normalized to the median of their window medians.
 
 5. **Large files**: SO format can be space-intensive. Consider gzip compression for archival:
    ```bash
@@ -456,7 +621,7 @@ pip install --upgrade pysam
 ```
 
 ### Normalization factor is zero
-This usually means no sequences with the `--scg-end` suffix were found, or their coverage is effectively zero. Verify that your reference FASTA includes properly named SCG sequences and that reads mapped to them.
+This usually means no sequences with the `--scg-end` suffix were found, or their coverage is effectively zero. Verify that your reference FASTA includes properly named SCG sequences and that reads mapped to them. REVEAL refuses to normalize such samples.
 
 ---
 

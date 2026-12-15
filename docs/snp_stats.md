@@ -41,9 +41,9 @@ Streams through a `.so` file and emits one row per SNP position.
 | `cov` | Coverage at this position |
 | `refc` | Reference base |
 | `A` `T` `C` `G` | Absolute read counts for each base |
-| `A_freq` `T_freq` `C_freq` `G_freq` | `count / cov` for each base |
+| `A_freq` `T_freq` `C_freq` `G_freq` | `count / (A+T+C+G)` for each base. Read counts are never GC-weighted, so the frequency stays right after `bam2so --gc-correct`, where `cov` is weighted |
 | `major_alt` | Non-reference base with the highest count |
-| `major_alt_freq` | `count(major_alt) / cov` |
+| `major_alt_freq` | `count(major_alt) / (A+T+C+G)` |
 
 ### Usage
 
@@ -65,6 +65,8 @@ If no SNPs are found, an empty TSV with the correct headers is still written.
 
 Loads two or more `.snpstats.tsv` files and joins positions across samples.
 One row per `(seqid, pos)`.
+
+Each input file must have its own sample id. A sample id found in two files, or a row repeated within one, is an error (exit 1), as in `covcompare`.
 
 ### Absent-sample convention
 

@@ -19,7 +19,7 @@ Output columns
   cov               coverage at the position immediately before the indel
   indel_length      length of the insertion or deletion in bp
   indel_count       number of supporting reads
-  indel_freq        indel_count / cov
+  indel_freq        supporting reads / read depth before the indel (from bam2so)
 
 Authors
 -------
@@ -28,18 +28,24 @@ Authors
 """
 
 import argparse
+import csv
 import logging
 from pathlib import Path
 
-import pandas as pd
-
-from modules import SeqEntryReader
+from cli import add_common_args, setup_logging
+from modules import SeqEntryReader, Writer
 
 log = logging.getLogger(__name__)
 
 _COLS = [
-    "seqid", "pos", "sampleid", "type", "cov",
-    "indel_length", "indel_count", "indel_freq",
+    "seqid",
+    "pos",
+    "sampleid",
+    "type",
+    "cov",
+    "indel_length",
+    "indel_count",
+    "indel_freq",
 ]
 
 
@@ -51,71 +57,71 @@ def _indel_records(se, sample_id: str) -> list[dict]:
         p = indel.pos  # 0-based
         # coverage is taken one position before the indel, matching toSeqEntry convention
         cov_p = cov[p - 1] if p > 0 and (p - 1) < len(cov) else 0.0
-        freq  = round(indel.count / cov_p, 4) if cov_p > 0 else 0.0
+        # bam2so's count / unweighted depth; cov is GC-weighted after --gc-correct
+        if indel.freq is not None:
+            freq = round(indel.freq, 4)
+        else:  # .so from before 1.2.0
+            freq = round(indel.count / cov_p, 4) if cov_p > 0 else 0.0
 
-        records.append({
-            "seqid":        se.seqname,
-            "pos":          p + 1,
-            "sampleid":     sample_id,
-            "type":         indel.type,
-            "cov":          round(cov_p, 3),
-            "indel_length": indel.length,
-            "indel_count":  round(indel.count, 3),
-            "indel_freq":   freq,
-        })
+        records.append(
+            {
+                "seqid": se.seqname,
+                "pos": p + 1,
+                "sampleid": sample_id,
+                "type": indel.type,
+                "cov": round(cov_p, 3),
+                "indel_length": indel.length,
+                "indel_count": round(indel.count, 3),
+                "indel_freq": freq,
+            }
+        )
     return records
 
 
 def compute_indelstats(filepath: Path, sample_id: str, outfile: Path) -> int:
-    """Stream per-position indel stats straight to outfile, one scaffold at a time.
-
-    See so2snpstats.compute_snpstats for why this streams rather than
-    accumulating records for the whole file: seqid already scopes duplicate
-    detection to a single scaffold, so checking duplicates per scaffold as
-    it's processed is equivalent to checking across the whole file, but
-    keeps memory bounded by the largest single scaffold.
-    """
+    """Stream per-position INDEL stats to outfile, one scaffold at a time (memory: one scaffold).
+    Written to <outfile>.tmp and renamed at the end, so a failed run leaves no partial table."""
     n_written = 0
-    header_written = False
-    with open(outfile, "w") as out:
+    with Writer(str(outfile)) as w:
+        out = csv.DictWriter(
+            w.file_handle, fieldnames=_COLS, delimiter="\t", lineterminator="\n"
+        )
+        out.writeheader()
         for se in SeqEntryReader(str(filepath), need_ambcov=False):
             records = _indel_records(se, sample_id)
-            df = pd.DataFrame(records, columns=_COLS) if records else pd.DataFrame(columns=_COLS)
-            dupes = df.duplicated(subset=["seqid", "pos", "type", "indel_length"])
-            if dupes.any():
-                log.warning(
-                    "%d duplicate indel events for %s in %s — keeping first occurrence:\n%s",
-                    int(dupes.sum()), se.seqname, filepath.name,
-                    df[dupes][["seqid", "pos", "type", "indel_length"]].to_string(index=False),
-                )
-                df = df[~dupes].reset_index(drop=True)
-            df.to_csv(out, sep="\t", index=False, header=not header_written)
-            header_written = True
-            n_written += len(df)
-        if not header_written:
-            pd.DataFrame(columns=_COLS).to_csv(out, sep="\t", index=False)
+            out.writerows(records)
+            n_written += len(records)
     return n_written
 
 
 def main():
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s - %(levelname)s - %(message)s",
-    )
-
     parser = argparse.ArgumentParser(
         description="Compute per-position indel stats from a single .so file.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
-    parser.add_argument("--so", required=True, type=Path, metavar="FILE",
-                        help="Input .so file.")
-    parser.add_argument("--sample-id", required=True, dest="sample_id", metavar="ID",
-                        help="Sample identifier written into the output (e.g. Dmel1933_SL07).")
-    parser.add_argument("--outfile", "-o", type=Path, default=None, metavar="FILE",
-                        help="Output TSV (default: <sample_id>.indelstats.tsv).")
+    parser.add_argument(
+        "--so", required=True, type=Path, metavar="FILE", help="Input .so file."
+    )
+    parser.add_argument(
+        "--sample-id",
+        required=True,
+        dest="sample_id",
+        metavar="ID",
+        help="Sample identifier written into the output (e.g. Dmel1933_SL07).",
+    )
+    parser.add_argument(
+        "--outfile",
+        "-o",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help="Output TSV (default: <sample_id>.indelstats.tsv).",
+    )
 
+    add_common_args(parser)
     args = parser.parse_args()
+    setup_logging(args, to_stdout=False)
 
     if not args.so.is_file():
         parser.error(f"File not found: {args.so}")

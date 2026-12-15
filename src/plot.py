@@ -10,6 +10,7 @@ Single file mode:
     REVEAL plot --file sample.plotable --outdir results/
     REVEAL plot --file sample.plotable --log
     REVEAL plot --file sample.plotable --ymax 500
+    REVEAL plot --file sample.plotable --stats sample.covstats.tsv
 
 Multi-file (merged/facet) mode — same seqid across individuals:
     REVEAL plot --files ind1/seq.plotable ind2/seq.plotable --outdir merged_results/
@@ -19,16 +20,16 @@ Multi-file (merged/facet) mode — same seqid across individuals:
 
 Single folder mode:
     REVEAL plot --folder Dmel01_plottable
-    REVEAL plot --folder Dmel01_plottable --output results/
+    REVEAL plot --folder Dmel01_plottable --outdir results/
     REVEAL plot --folder Dmel01_plottable --log
     REVEAL plot --folder Dmel01_plottable --log 1000
     REVEAL plot --folder Dmel01_plottable --ymax 500
 
 Multi-folder (merged/facet) mode:
-    REVEAL plot --folders Dmel01_plottable Dmel02_plottable --output merged_results/
-    REVEAL plot --folders Dmel01_plottable Dmel02_plottable --output merged_results/ --log
-    REVEAL plot --folders Dmel01_plottable Dmel02_plottable --output merged_results/ --merged-dir kept_merges/
-    REVEAL plot --folders Dmel01_plottable Dmel02_plottable --output merged_results/ --ymax 500
+    REVEAL plot --folders Dmel01_plottable Dmel02_plottable --outdir merged_results/
+    REVEAL plot --folders Dmel01_plottable Dmel02_plottable --outdir merged_results/ --log
+    REVEAL plot --folders Dmel01_plottable Dmel02_plottable --outdir merged_results/ --merged-dir kept_merges/
+    REVEAL plot --folders Dmel01_plottable Dmel02_plottable --outdir merged_results/ --ymax 500
 
 Authors
 -------
@@ -41,9 +42,11 @@ import contextlib
 import logging
 import subprocess
 import sys
+import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-import tempfile
+
+from cli import add_common_args, setup_logging
 
 log = logging.getLogger(__name__)
 
@@ -56,17 +59,25 @@ def find_plotables(folder: Path) -> dict[str, Path]:
 R_SCRIPT = Path(__file__).parent / "visualize-plotable.R"
 
 
-def run_rscript(input_path: Path, output_path: Path, extra_args: list[str] | None = None, capture: bool = False):
-    """Call the R script with input and output paths, and optional extra flags."""
+def run_rscript(
+    input_path: Path,
+    output_path: Path,
+    extra_args: list[str] | None = None,
+    capture: bool = False,
+) -> bool:
+    """Call the R script with input and output paths, and optional extra flags; True on success."""
     cmd = ["Rscript", str(R_SCRIPT), str(input_path), str(output_path)]
     if extra_args:
         cmd.extend(extra_args)
     log.info("Running: %s", " ".join(cmd))
     result = subprocess.run(cmd, capture_output=capture)
     if result.returncode != 0:
-        log.warning("Rscript exited with code %d for %s", result.returncode, input_path.name)
+        log.warning(
+            "Rscript exited with code %d for %s", result.returncode, input_path.name
+        )
         if capture and result.stderr:
             log.warning("stderr: %s", result.stderr.decode(errors="replace").strip())
+    return result.returncode == 0
 
 
 def merge_plotables(file_paths: list[Path], dest: Path):
@@ -80,23 +91,50 @@ def merge_plotables(file_paths: list[Path], dest: Path):
                 out_fh.write(content)
 
 
+def _run_all(fn, items, threads: int, errmsg: str) -> list[str]:
+    """Run fn(item) for every (name, ...) item on a thread pool; names of the failures."""
+    failed = []
+    with ThreadPoolExecutor(max_workers=threads) as pool:
+        futures = {pool.submit(fn, item): item[0] for item in items}
+        for fut in as_completed(futures):
+            exc = fut.exception()
+            if exc:
+                log.error("%s %s: %s", errmsg, futures[fut], exc)
+            if exc or not fut.result():
+                failed.append(futures[fut])
+    return failed
+
+
+def _finish(failed: list[str]):
+    if failed:
+        log.error("%d plot(s) failed: %s", len(failed), ", ".join(sorted(failed)))
+        sys.exit(1)
+    log.info("Done.")
+
+
 def single_file_mode(file: Path, output: Path, extra_args: list[str] | None = None):
     """Plot a single .plotable file."""
     output.mkdir(parents=True, exist_ok=True)
     out_path = output / (file.stem + ".png")
     log.info("[%s]", file.name)
-    run_rscript(file, out_path, extra_args)
-    log.info("Done.")
+    ok = run_rscript(file, out_path, extra_args)
+    _finish([] if ok else [file.name])
 
 
-def multi_file_mode(files: list[Path], output: Path, extra_args: list[str] | None = None,
-                    merged_dir: Path | None = None):
+def multi_file_mode(
+    files: list[Path],
+    output: Path,
+    extra_args: list[str] | None = None,
+    merged_dir: Path | None = None,
+):
     """Merge specific .plotable files (same seqid, one per individual) and plot the merged result."""
     output.mkdir(parents=True, exist_ok=True)
 
     name = files[0].name
     if any(f.name != name for f in files[1:]):
-        log.warning("Input files have different names — using '%s' as output stem.", name)
+        log.warning(
+            "Input files have different names — using '%s' as output stem.", name
+        )
 
     log.info("Merging %d file(s) for '%s'", len(files), name)
 
@@ -112,12 +150,14 @@ def multi_file_mode(files: list[Path], output: Path, extra_args: list[str] | Non
         merge_plotables(files, merged_file)
         out_path = output / (Path(name).stem + ".png")
         log.info("Plotting merged file to %s", out_path)
-        run_rscript(merged_file, out_path, extra_args)
+        ok = run_rscript(merged_file, out_path, extra_args)
 
-    log.info("Done.")
+    _finish([] if ok else [name])
 
 
-def single_folder_mode(folder: Path, output: Path, extra_args: list[str] | None = None, threads: int = 1):
+def single_folder_mode(
+    folder: Path, output: Path, extra_args: list[str] | None = None, threads: int = 1
+):
     """Plot each .plotable file in folder independently."""
     output.mkdir(parents=True, exist_ok=True)
     plotables = find_plotables(folder)
@@ -126,27 +166,30 @@ def single_folder_mode(folder: Path, output: Path, extra_args: list[str] | None 
         log.error("No .plotable files found in %s", folder)
         sys.exit(1)
 
-    log.info("Found %d .plotable file(s) in %s using %d thread(s)", len(plotables), folder, threads)
+    log.info(
+        "Found %d .plotable file(s) in %s using %d thread(s)",
+        len(plotables),
+        folder,
+        threads,
+    )
     capture = threads > 1
 
     def _plot(item):
         name, src_path = item
         out_path = output / (src_path.stem + ".png")
         log.info("[%s]", name)
-        run_rscript(src_path, out_path, extra_args, capture=capture)
+        return run_rscript(src_path, out_path, extra_args, capture=capture)
 
-    with ThreadPoolExecutor(max_workers=threads) as pool:
-        futures = {pool.submit(_plot, item): item[0] for item in sorted(plotables.items())}
-        for fut in as_completed(futures):
-            exc = fut.exception()
-            if exc:
-                log.error("Error plotting %s: %s", futures[fut], exc)
-
-    log.info("Done.")
+    _finish(_run_all(_plot, sorted(plotables.items()), threads, "Error plotting"))
 
 
-def multi_folder_mode(folders: list[Path], output: Path, extra_args: list[str] | None = None, threads: int = 1,
-                      merged_dir: Path | None = None):
+def multi_folder_mode(
+    folders: list[Path],
+    output: Path,
+    extra_args: list[str] | None = None,
+    threads: int = 1,
+    merged_dir: Path | None = None,
+):
     """Merge same-named .plotable files across folders and plot each merged file."""
     output.mkdir(parents=True, exist_ok=True)
 
@@ -162,11 +205,18 @@ def multi_folder_mode(folders: list[Path], output: Path, extra_args: list[str] |
     n_folders = len(folders)
     for name, paths in sorted(all_names.items()):
         if len(paths) < n_folders:
-            log.warning("'%s' missing from %d folder(s) — will merge available copies only.",
-                        name, n_folders - len(paths))
+            log.warning(
+                "'%s' missing from %d folder(s) — will merge available copies only.",
+                name,
+                n_folders - len(paths),
+            )
 
-    log.info("Found %d unique .plotable file name(s) across %d folder(s) using %d thread(s).",
-             len(all_names), n_folders, threads)
+    log.info(
+        "Found %d unique .plotable file name(s) across %d folder(s) using %d thread(s).",
+        len(all_names),
+        n_folders,
+        threads,
+    )
     capture = threads > 1
 
     if merged_dir is not None:
@@ -186,21 +236,22 @@ def multi_folder_mode(folders: list[Path], output: Path, extra_args: list[str] |
             merge_plotables(paths, merged_file)
             out_path = output / (Path(name).stem + ".png")
             log.info("[%s] — plotting merged file to %s", name, out_path)
-            run_rscript(merged_file, out_path, extra_args, capture=capture)
+            return run_rscript(merged_file, out_path, extra_args, capture=capture)
 
-        with ThreadPoolExecutor(max_workers=threads) as pool:
-            futures = {pool.submit(_merge_and_plot, item): item[0] for item in sorted(all_names.items())}
-            for fut in as_completed(futures):
-                exc = fut.exception()
-                if exc:
-                    log.error("Error processing %s: %s", futures[fut], exc)
+        failed = _run_all(
+            _merge_and_plot, sorted(all_names.items()), threads, "Error processing"
+        )
 
-    log.info("Done.")
+    _finish(failed)
 
 
-def build_extra_args(log_value: str | None, ymax: float | None) -> list[str]:
+def build_extra_args(
+    log_value: str | None, ymax: float | None, stats: list[Path] | None = None
+) -> list[str]:
     """Convert Python CLI args to R script flag strings."""
     extra: list[str] = []
+    if stats:
+        extra.append("--stats=" + ",".join(str(f) for f in stats))
     if log_value is not None:
         extra.append("--log" if log_value == "" else f"--log={log_value}")
     if ymax is not None:
@@ -209,8 +260,6 @@ def build_extra_args(log_value: str | None, ymax: float | None) -> list[str]:
 
 
 def main():
-    logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
-
     parser = argparse.ArgumentParser(
         description="Run visualize-plotable.R on .plotable files.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -246,7 +295,8 @@ def main():
     )
 
     parser.add_argument(
-        "--outdir", "-o",
+        "--outdir",
+        "-o",
         type=Path,
         metavar="DIR",
         default=None,
@@ -269,7 +319,8 @@ def main():
     )
 
     parser.add_argument(
-        "--threads", "-j",
+        "--threads",
+        "-j",
         type=int,
         default=1,
         metavar="N",
@@ -278,9 +329,9 @@ def main():
 
     parser.add_argument(
         "--log",
-        nargs="?",        # 0 or 1 argument: bare --log or --log N
-        const="",         # value when --log is given with no argument
-        default=None,     # value when --log is not given at all
+        nargs="?",  # 0 or 1 argument: bare --log or --log N
+        const="",  # value when --log is given with no argument
+        default=None,  # value when --log is not given at all
         metavar="N",
         help=(
             "Use logarithmic y-axis. "
@@ -297,9 +348,26 @@ def main():
         help="Maximum value for the y-axis. If omitted, the axis scales dynamically.",
     )
 
-    args = parser.parse_args()
+    parser.add_argument(
+        "--stats",
+        nargs="+",
+        type=Path,
+        metavar="FILE",
+        default=None,
+        help=(
+            "REVEAL covstats tables. Draws each copy number with its 95 %% interval (cn_lo-cn_hi) "
+            "and labels the sample's SCG depth (needs covstats --norm-report)."
+        ),
+    )
 
-    extra_args = build_extra_args(args.log, args.ymax)
+    add_common_args(parser)
+    args = parser.parse_args()
+    setup_logging(args, to_stdout=False)
+
+    for f in args.stats or []:
+        if not f.is_file():
+            parser.error(f"File not found: {f}")
+    extra_args = build_extra_args(args.log, args.ymax, args.stats)
 
     # Validate
     if args.files is not None and args.outdir is None:
@@ -329,8 +397,13 @@ def main():
         for f in args.folders:
             if not f.is_dir():
                 parser.error(f"Folder not found: {f}")
-        multi_folder_mode(args.folders, args.outdir, extra_args, threads=args.threads,
-                          merged_dir=args.merged_dir)
+        multi_folder_mode(
+            args.folders,
+            args.outdir,
+            extra_args,
+            threads=args.threads,
+            merged_dir=args.merged_dir,
+        )
 
 
 if __name__ == "__main__":

@@ -2,58 +2,56 @@
 suppressPackageStartupMessages({
   library(tidyverse)
 })
-debug=FALSE
 log_scale=FALSE
 log_auto_threshold=NULL
 y_max_override=NULL
 bin_size=1L
+stats_files=NULL
 
-if(!debug)
-{
-    args <- commandArgs(trailingOnly = TRUE)
+args <- commandArgs(trailingOnly = TRUE)
 
-    # detect --log flag or --log=N threshold
-    log_arg <- args[grepl("^--log", args)]
-    args    <- args[!grepl("^--log", args)]
+# detect --log flag or --log=N threshold
+log_arg <- args[grepl("^--log", args)]
+args    <- args[!grepl("^--log", args)]
 
-    # detect --ymax=N
-    ymax_arg <- args[grepl("^--ymax=", args)]
-    args     <- args[!grepl("^--ymax=", args)]
-    if (length(ymax_arg) > 0) {
-      y_max_override <- as.numeric(sub("^--ymax=", "", ymax_arg[1]))
-    }
-
-    # detect --bin=N (bin coverage into N-position windows to speed up plotting of long sequences)
-    bin_arg <- args[grepl("^--bin=", args)]
-    args    <- args[!grepl("^--bin=", args)]
-    if (length(bin_arg) > 0) {
-      bin_size <- as.integer(sub("^--bin=", "", bin_arg[1]))
-    }
-
-    if (length(log_arg) > 0) {
-      if (grepl("^--log=", log_arg[1])) {
-        # --log=N form: auto-switch if max coverage exceeds N
-        log_auto_threshold <- as.numeric(sub("^--log=", "", log_arg[1]))
-      } else {
-        # plain --log: always use log scale
-        log_scale <- TRUE
-      }
-    }
-
-    if (length(args) < 2) {
-      cat("Please provide an input file and an output file;\nUsage: Rscript visualize-plotable.R input.plotable output.png [--log] [--log=N] [--ymax=N]")
-      quit("no", 1)
-    }
-
-    file    <- args[1]
-    outfile <- args[2]
-}else{
-  rm(list = ls())
-  file      <- "/Users/robertkofler/gh/teplotter/test2/mdg1#LTR_Gypsy_te"
-  outdir    <- tempdir()
-  log_scale <- FALSE
-  log_auto_threshold <- NULL
+# detect --ymax=N
+ymax_arg <- args[grepl("^--ymax=", args)]
+args     <- args[!grepl("^--ymax=", args)]
+if (length(ymax_arg) > 0) {
+  y_max_override <- as.numeric(sub("^--ymax=", "", ymax_arg[1]))
 }
+
+# detect --stats=FILE[,FILE...] (REVEAL covstats tables: copy number, interval, SCG depth)
+stats_arg <- args[grepl("^--stats=", args)]
+args      <- args[!grepl("^--stats=", args)]
+if (length(stats_arg) > 0) {
+  stats_files <- strsplit(sub("^--stats=", "", stats_arg[1]), ",")[[1]]
+}
+
+# detect --bin=N (bin coverage into N-position windows to speed up plotting of long sequences)
+bin_arg <- args[grepl("^--bin=", args)]
+args    <- args[!grepl("^--bin=", args)]
+if (length(bin_arg) > 0) {
+  bin_size <- as.integer(sub("^--bin=", "", bin_arg[1]))
+}
+
+if (length(log_arg) > 0) {
+  if (grepl("^--log=", log_arg[1])) {
+    # --log=N form: auto-switch if max coverage exceeds N
+    log_auto_threshold <- as.numeric(sub("^--log=", "", log_arg[1]))
+  } else {
+    # plain --log: always use log scale
+    log_scale <- TRUE
+  }
+}
+
+if (length(args) < 2) {
+  cat("Please provide an input file and an output file;\nUsage: Rscript visualize-plotable.R input.plotable output.png [--log] [--log=N] [--ymax=N]")
+  quit("no", 1)
+}
+
+file    <- args[1]
+outfile <- args[2]
 
 #
 # some parameters; feel free to modify
@@ -212,6 +210,30 @@ if (log_scale) {
 
 }
 
+# copy number, its 95 % interval and the sample's SCG depth from covstats
+if (!is.null(stats_files)) {
+  st <- map_dfr(stats_files, \(f) read_tsv(f, col_types = cols(.default = col_character()))) |>
+    semi_join(distinct(cov, seqid, sampleid), by = c("seqid", "sampleid"))
+  for (col in c("median_cov", "cn_lo", "cn_hi", "scg_depth", "depth_class")) {
+    if (!col %in% names(st)) st[[col]] <- NA
+  }
+  tr <- if (log_scale) \(v) log10(v + 1) else identity
+  st <- st |>
+    mutate(across(c(median_cov, cn_lo, cn_hi, scg_depth), as.double),
+           low = depth_class %in% "<1x",
+           label = paste0("CN ", signif(median_cov, 3),
+                          ifelse(is.na(cn_lo), "", paste0(" [", signif(cn_lo, 3), "-", signif(cn_hi, 3), "]")),
+                          ifelse(is.na(scg_depth), "", paste0("   SCG ", signif(scg_depth, 2), "x")),
+                          ifelse(low, " (<1x: noisy)", "")))
+  plo <- plo +
+    geom_rect(data = filter(st, !is.na(cn_lo)),
+              aes(xmin = -Inf, xmax = Inf, ymin = tr(cn_lo), ymax = tr(cn_hi)),
+              fill = "steelblue", alpha = 0.2, inherit.aes = FALSE) +
+    geom_hline(data = st, aes(yintercept = tr(median_cov)), colour = "steelblue4", linetype = "dashed") +
+    geom_text(data = st, aes(x = -Inf, y = Inf, label = label), hjust = -0.03, vjust = 1.4, size = 3,
+              colour = ifelse(st$low, "darkorange3", "grey20"))
+}
+
 # legend position and style; 
 plo<-plo +
   theme(
@@ -243,8 +265,4 @@ if (nplots>1) {
   height<-2*(nplots)
 }
 
-if(!debug){
-  ggsave(outfile, plot = plo, width = width, height = height, dpi = dpi, limitsize = FALSE)
-}else{
-  plot(plo)
-}
+ggsave(outfile, plot = plo, width = width, height = height, dpi = dpi, limitsize = FALSE)
