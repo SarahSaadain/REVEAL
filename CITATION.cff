@@ -5,11 +5,13 @@ abstract: "Converts BAM/SAM alignments to sequence overview format, with SNP and
 type: software
 license: MIT
 repository-code: "https://github.com/SarahSaadain/REVEAL"
+doi: 10.5281/zenodo.23091790
 authors:
   - family-names: Kofler
     given-names: Robert
   - family-names: Saadain
     given-names: Sarah
+    orcid: "https://orcid.org/0000-0001-7517-9103"
 preferred-citation:
   type: article
   title: "pastForward: a Snakemake pipeline for ancient and historical DNA with eukaryote-wide taxonomic screening and tracking of copy-number variation"
@@ -19,6 +21,7 @@ preferred-citation:
   authors:
     - family-names: Saadain
       given-names: Sarah
+      orcid: "https://orcid.org/0000-0001-7517-9103"
     - family-names: Kapun
       given-names: Martin
     - family-names: Kofler
