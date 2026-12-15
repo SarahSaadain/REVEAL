@@ -1628,3 +1628,475 @@ def test_every_subcommand_has_version_and_log_level(cmd):
     r = _run("reveal.py", cmd, "--version")
     assert r.returncode == 0 and __version__ in r.stdout, (cmd, r.stderr)
     assert "--log-level" in _run("reveal.py", cmd, "--help").stdout, cmd
+
+
+# ------------------------------------------- GCModel.fit internals, NormFactor edges
+
+
+def _brute_expected(seq, L, n, masked=(), bw=0.02):
+    """Reference expected-GC histogram: every start whose L-window has >=90 % ACGT and no masked base."""
+    nb = int(round(1 / bw))
+    hist = np.zeros(nb)
+    for s in range(len(seq) - L + 1):
+        w = seq[s : s + L]
+        acgt = sum(c in "ACGT" for c in w)
+        if acgt < 0.9 * L or any(s <= m < s + L for m in masked):
+            continue
+        gc = sum(c in "GC" for c in w) / acgt
+        hist[min(int(gc / bw), nb - 1)] += 1
+    return n * hist / hist.sum()
+
+
+def _fit_seq():
+    return _mosaic(np.random.default_rng(11), [0.3, 0.4, 0.5, 0.6, 0.7], block=60)
+
+
+def test_gcmodel_fit_observed_and_expected_exact():
+    seq = _fit_seq()
+    pre = {"s": GCModel.prefix(seq)}
+    frags = [("s", 0, 10)] * 2 + [("s", 100, 110)] * 3 + [("other", 0, 10)]
+    m = GCModel(min_fragments=1, min_expected=0.0).fit(pre, frags)
+    assert m.observed.sum() == 5  # the fragment on an unknown sequence is ignored
+    assert not m.skipped and m.n_masked_fragments == 0
+    assert np.allclose(m.expected, _brute_expected(seq, 10, 5))
+
+
+def test_gcmodel_fit_gc_one_goes_to_last_bin():
+    pre = {"s": GCModel.prefix("A" * 50 + "G" * 50)}
+    m = GCModel(min_fragments=1).fit(pre, [("s", 0, 10), ("s", 90, 100)])
+    assert m.observed[0] == 1 and m.observed[m.nbins - 1] == 1
+
+
+def test_gcmodel_fit_n_tolerance_is_ten_percent_inclusive():
+    # 1 N in 10 bases is exactly 90 % ACGT: usable. 2 N: left out of the model.
+    seq = "ACGTACGTAN" * 10 + "ACGTACGNNA" * 10
+    pre = {"s": GCModel.prefix(seq)}
+    m = GCModel(min_fragments=1, min_expected=0.0).fit(
+        pre, [("s", 100, 110), ("s", 0, 10)]
+    )
+    assert m.observed.sum() == 1
+    assert np.allclose(m.expected, _brute_expected(seq, 10, 1))
+
+
+def test_gcmodel_fit_masks_spiked_stretches():
+    seq = _fit_seq()
+    pre = {"s": GCModel.prefix(seq)}
+    # median depth 0 -> threshold 5; six fragments pile up on 100-109 (depth 6)
+    frags = (
+        [("s", 100, 110)] * 6
+        + [("s", 109, 119)]
+        + [("s", 0, 10)] * 2
+        + [("s", 150, 160)]
+    )
+    m = GCModel(min_fragments=1, min_expected=0.0).fit(pre, frags)
+    # the fragment touching only the last spiked base is masked too; the one after the spike is not
+    assert m.n_masked_fragments == 7
+    assert m.observed.sum() == 3
+    assert np.allclose(m.expected, _brute_expected(seq, 10, 3, masked=range(100, 110)))
+    # depth exactly at the threshold is not a spike
+    m = GCModel(min_fragments=1, min_expected=0.0).fit(
+        pre, [("s", 100, 110)] * 5 + [("s", 0, 10)]
+    )
+    assert m.n_masked_fragments == 0
+
+
+def test_gcmodel_fit_expected_sums_over_lengths_and_single_window():
+    seq = _fit_seq()
+    pre = {"s": GCModel.prefix(seq), "empty": GCModel.prefix("")}
+    frags = [("s", 0, 10)] * 2 + [("s", 0, 20)] * 3 + [("s", 0, len(seq))]
+    m = GCModel(min_fragments=1, min_expected=0.0).fit(pre, frags)
+    want = sum(_brute_expected(seq, L, n) for L, n in ((10, 2), (20, 3), (len(seq), 1)))
+    assert np.allclose(m.expected, want)  # L == len(seq): exactly one window
+
+
+def test_gcmodel_fit_errors_and_dtype():
+    with pytest.raises(Exception) as e:
+        GCModel().fit({"s": GCModel.prefix("ACGT" * 25)}, [])
+    assert str(e.value) == "GC model: no usable reads on the single-copy genes"
+    m = GCModel(min_fragments=6).fit(
+        {"s": GCModel.prefix(_fit_seq())}, [("s", 0, 10)] * 5
+    )
+    assert m.supported.dtype == bool
+
+
+def test_gcmodel_fit_fragment_longer_than_sequence_has_finite_expected():
+    pre = {"s": GCModel.prefix("ACGT" * 25)}
+    m = GCModel(min_fragments=1, min_expected=0.0).fit(pre, [("s", 0, 200)])
+    assert np.isfinite(m.expected).all() and m.expected.sum() == 0
+
+
+def test_gcmodel_fit_min_fragments_boundary():
+    pre = {"s": GCModel.prefix(_fit_seq())}
+    frags = [("s", 0, 10)] * 5
+    assert not GCModel(min_fragments=5, min_expected=0.0).fit(pre, frags).skipped
+    m = GCModel(min_fragments=6, min_expected=0.0).fit(pre, frags)
+    assert m.skipped and (m.factor == 1).all() and not m.supported.any()
+
+
+def test_gcmodel_fit_factor_is_smoothed_ratio_with_nearest_fill():
+    seq = _fit_seq()
+    pre = {"s": GCModel.prefix(seq)}
+    rng = np.random.default_rng(2)
+    frags = [("s", int(s), int(s) + 10) for s in rng.integers(0, 290, 400)]
+    # threshold set to the smoothed expected of one bin: that bin must stay supported (>=)
+    base = GCModel(min_fragments=1, min_expected=0.0).fit(pre, frags)
+    c = (np.arange(base.nbins) + 0.5) * base.bw
+    K = np.exp(-0.5 * ((c[:, None] - c[None, :]) / base.bandwidth) ** 2)
+    so, se = K @ base.observed, K @ base.expected
+    thr = np.sort(se[se > 0])[len(se[se > 0]) // 2]
+    m = GCModel(min_fragments=1, min_expected=thr).fit(pre, frags)
+    sup = se >= thr
+    assert (m.supported == sup).all() and 0 < sup.sum() < m.nbins
+    idx = np.flatnonzero(sup)
+    for b in range(m.nbins):
+        near = idx[np.abs(idx - b).argmin()]
+        assert m.factor[b] == pytest.approx(so[near] / se[near])
+
+
+def test_getCovStat_quantile_and_distance_validation():
+    se = SeqEntry("t", [1] * 10, [1] * 10, [], [])
+    for q in (-1, 50):
+        with pytest.raises(ValueError, match="quantile"):
+            NormFactor.getCovStat(se, 0, q)
+    with pytest.raises(ValueError, match="end distance"):
+        NormFactor.getCovStat(se, -1, 10)
+    assert NormFactor.getCovStat(se, 0, 0)[0] == 1  # 0 and 49 are valid
+    assert NormFactor.getCovStat(se, 0, 49)[0] == 1
+
+
+def test_getCovStat_empty_after_trim_and_qlen_zero():
+    se = SeqEntry("t", [1, 2, 3, 4], [4, 3, 2, 1], [], [])
+    assert NormFactor.getCovStat(se, 2, 10) == [None] * 6
+    assert NormFactor.getCovStat(se, 0, 0) == [2.5, None, None, 2.5, None, None]
+    assert NormFactor.getCovStat(se, 0, 20) == [
+        2.5,
+        None,
+        None,
+        2.5,
+        None,
+        None,
+    ]  # int(4*0.2) = 0
+
+
+def test_getCovStat_tails_and_middle_use_sorted_values():
+    cov = [5, 1, 9, 3, 7, 2, 10, 4, 8, 6]
+    se = SeqEntry("t", cov, [10 * c for c in cov], [], [])
+    # qlen = int(10 * 0.2) = 2: tails {1,2} and {9,10}, middle 3..8
+    assert NormFactor.getCovStat(se, 0, 20) == [5.5, 1.5, 9.5, 55.0, 15.0, 95.0]
+
+
+def test_perScgDepths_skips_empty_trims_and_counts_zeros():
+    ses = [
+        SeqEntry("none", None, [], [], []),
+        SeqEntry("empty", [], [], [], []),
+        SeqEntry("short", [1, 1], [], [], []),  # nothing left after trimming 1 per end
+        SeqEntry("a", [0, 4, 0, 4, 0], [], [], []),
+        SeqEntry("one", [7], [], [], []),
+    ]
+    depths, total, zeros = NormFactor.perScgDepths(ses, 1)
+    assert depths == [("a", 4.0)] and total == 3 and zeros == 1
+    depths, total, zeros = NormFactor.perScgDepths(ses, 0)
+    assert [n for n, _ in depths] == ["short", "a", "one"] and total == 8 and zeros == 3
+    cov = [1] * 700 + [50] * 300
+    assert NormFactor.perScgDepths([SeqEntry("x", cov, [], [], [])], 0)[0] == [
+        ("x", 1.0)
+    ]
+
+
+def test_normStatsFromDepths_values_and_errors():
+    assert NormFactor.normStatsFromDepths(
+        [("a", 2.0), ("b", 4.0), ("c", 9.0)], 10, 3
+    ) == (4.0, 3, 0.3)
+    with pytest.raises(Exception) as e:
+        NormFactor.normStatsFromDepths([], 0, 0)
+    assert (
+        str(e.value) == "Unable to normalize; no valid coverage for a single copy gene"
+    )
+    with pytest.raises(Exception) as e:
+        NormFactor.normStatsFromDepths([("a", 0.0)], 8, 2)
+    assert str(e.value) == (
+        "Insufficient coverage to normalize: 25.0% of single-copy-gene positions have zero read depth, "
+        "so no reliable normalization factor could be computed. Please check your sequencing depth or input data."
+    )
+
+
+def test_scgSpread_rows_and_cv():
+    rows, cv = NormFactor.scgSpread([("a", 2.0), ("b", 4.0)], 2.0)
+    assert rows == [("a", 2.0, 1.0), ("b", 4.0, 2.0)]
+    assert cv == pytest.approx(np.std([2, 4], ddof=1) / 3)
+    assert np.isnan(NormFactor.scgSpread([("a", 2.0)], 2.0)[1])
+    assert NormFactor.scgSpread([("a", 0.2), ("b", 0.4)], 0.3)[1] == pytest.approx(
+        0.4714, abs=1e-4
+    )  # mean < 1
+
+
+# ----------------------------------------- output formatting, parsing and builders
+
+
+def test_prepareCoveragForPrint_exact_rows_unbinned_and_binned():
+    row = lambda t, p, v: ["c", "s", t, p, v]  # noqa: E731
+    got = PlotableFormater.prepareCoveragForPrint("c", [4, 5, 6], "s", "cov", 1)
+    assert got == [row("cov", "1", "0.0"), row("cov", "1", "4"), row("cov", "2", "5"),
+                   row("cov", "3", "6"), row("cov", "3", "0.0")]  # fmt: skip
+    # bin 2 over 5 positions: [1,2] -> mid 2, [3,4] -> mid 4, [5] -> mid 5 (short last bin)
+    got = PlotableFormater.prepareCoveragForPrint("c", [1, 2, 3, 4, 5], "s", "cov", 2)
+    assert got == [row("cov", "2", "0.0"), row("cov", "2", "1.5"), row("cov", "4", "3.5"),
+                   row("cov", "5", "5.0"), row("cov", "5", "0.0")]  # fmt: skip
+    assert PlotableFormater.prepareCoveragForPrint("c", [], "s", "cov") == []
+    assert PlotableFormater.prepareCoveragForPrint("c", [], "s", "cov", 3) == []
+    # bin size 3 over 7: mids 0+1+1, 3+1+1, 6+0+1
+    got = PlotableFormater.prepareCoveragForPrint("c", [3] * 7, "s", "cov", 3)
+    assert [r[3] for r in got] == ["2", "2", "5", "7", "7"]
+
+
+def test_prepareSNPForPrint_rows_skip_reference_and_zero_counts():
+    se = SeqEntry("c", [], [], [SNP("c", 4, "A", 3, 0, 4, 5)], [])
+    # columns A,T,C,G; reference A and zero T are left out; 1-based position
+    assert PlotableFormater.prepareSNPForPrint(se, "s", {}) == [
+        ["c", "s", "snp", "5", "A", "C", "4"],
+        ["c", "s", "snp", "5", "A", "G", "5"],
+    ]
+
+
+def test_prepareIndelForPrint_rows_masks_and_edges():
+    cov = [float(i) for i in range(20)]
+    se = SeqEntry(
+        "c", cov, [], [], [Indel("c", "ins", 7, 3, 9), Indel("c", "del", 6, 3, 2)]
+    )
+    assert PlotableFormater.prepareIndelForPrint(se, "s", {}) == [
+        ["c", "s", "ins", "7", "3", "9"],
+        ["c", "s", "del", "6", "10", "5.0", "9.0", "2"],
+    ]
+    # a deletion is dropped when either end is masked; a deletion's start mask alone also drops it
+    assert (
+        len(PlotableFormater.prepareIndelForPrint(se, "s", PositionMask([(9, 10)])))
+        == 1
+    )
+    assert (
+        len(PlotableFormater.prepareIndelForPrint(se, "s", PositionMask([(6, 7)]))) == 1
+    )
+    assert (
+        len(PlotableFormater.prepareIndelForPrint(se, "s", PositionMask([(8, 9)]))) == 2
+    )
+    # deletion ending at the reference end uses the last base
+    se = SeqEntry("c", cov, [], [], [Indel("c", "del", 17, 3, 1)])
+    assert PlotableFormater.prepareIndelForPrint(se, "s", {})[0][5:7] == [
+        "16.0",
+        "19.0",
+    ]
+    se = SeqEntry("c", cov, [], [], [Indel("c", "dup", 1, 1, 1)])
+    with pytest.raises(Exception, match="invalid typedup"):
+        PlotableFormater.prepareIndelForPrint(se, "s", {})
+
+
+def test_prepareForPrint_exact_output():
+    se = SeqEntry(
+        "c",
+        [1, 2, 30, 4],
+        [0.5] * 4,
+        [SNP("c", 2, "A", 0, 5, 0, 0), SNP("c", 3, "A", 0, 6, 0, 0)],
+        [Indel("c", "ins", 2, 1, 7), Indel("c", "ins", 3, 1, 8)],
+    )
+    tomask = {
+        "c": PositionMask([(1, 2)])
+    }  # 0-based position 1; position 2 exceeds ymax
+    got = PlotableFormater.prepareForPrint(se, "s", tomask, ymax=10)
+    cov = [["c", "s", "cov", p, v] for p, v in (("1", "0.0"), ("1", "1"), ("2", "0"), ("3", "0"),
+                                                ("4", "4"), ("4", "0.0"))]  # fmt: skip
+    amb = [["c", "s", "ambcov", p, v] for p, v in (("1", "0.0"), ("1", "0.5"), ("2", "0"), ("3", "0"),
+                                                   ("4", "0.5"), ("4", "0.0"))]  # fmt: skip
+    mcov = [["c", "s", "mcov", p, v] for p, v in (("1", "0.0"), ("1", "0"), ("2", "2"), ("3", "10"),
+                                                  ("4", "0"), ("4", "0.0"))]  # fmt: skip
+    assert got == cov + amb + mcov + [
+        ["c", "s", "snp", "4", "A", "T", "6"],
+        ["c", "s", "ins", "3", "1", "8"],
+    ]
+    # bin_size reaches all three tracks
+    binned = PlotableFormater.prepareForPrint(se, "s", tomask, ymax=10, bin_size=2)
+    assert [r[3:] for r in binned if r[2] == "cov"] == [
+        ["2", "0.0"],
+        ["2", "0.5"],
+        ["4", "2.0"],
+        ["4", "0.0"],
+    ]
+    assert [r[3:] for r in binned if r[2] == "mcov"][1:3] == [
+        ["2", "1.0"],
+        ["4", "5.0"],
+    ]
+    assert len([r for r in binned if r[2] == "ambcov"]) == 4
+
+
+def _model(**kw):
+    m = GCModel(**kw)
+    m.observed = np.arange(m.nbins, dtype=float)
+    m.expected = np.arange(m.nbins) + 0.5
+    m.factor = np.full(m.nbins, 1.0)
+    m.supported = np.zeros(m.nbins, dtype=bool)
+    return m
+
+
+def test_gcmodel_summary_exact():
+    m = _model()
+    m.observed = np.zeros(m.nbins)
+    m.observed[0] = 1000
+    m.supported[10:40] = True
+    m.factor[10:40] = np.linspace(0.5, 2.0, 30)
+    m.n_masked_fragments = 3
+    assert m.summary() == (
+        "GC model from 1000 SCG fragments (3 in multi-copy stretches left out): "
+        "supported GC 0.20-0.80, factor 0.50-2.00"
+    )
+    m.skipped, m.min_fragments, m.observed[0] = True, 5000, 12
+    assert m.summary() == (
+        "GC model skipped: 12 usable SCG fragments, fewer than 5000; reads are not GC-corrected"
+    )
+
+
+def test_gcmodel_tsv_roundtrip_and_weights():
+    m = _model()
+    m.supported[5:45] = True
+    m.factor[:] = 0.5
+    m.factor[5] = 0.2  # at 1/max_weight: capped weight
+    m.factor[6] = 0.1
+    lines = m.to_tsv().splitlines()
+    assert lines[0] == "gc_bin_start\tobserved\texpected\tfactor\tweight\tsupported"
+    assert lines[1] == "0.00\t0\t0.50\t0.5000\t1.0000\t0"  # unsupported: weight 1
+    assert lines[6] == "0.10\t5\t5.50\t0.2000\t5.0000\t1"
+    assert lines[7] == "0.12\t6\t6.50\t0.1000\t5.0000\t1"
+    assert lines[8] == "0.14\t7\t7.50\t0.5000\t2.0000\t1"
+    assert len(lines) == 51
+    back = GCModel.from_tsv(m.to_tsv(), max_weight=4.0)
+    assert back.nbins == 50 and back.bw == 0.02 and back.max_weight == 4.0
+    assert (back.observed == m.observed).all()
+    assert np.allclose(back.expected, m.expected) and np.allclose(back.factor, m.factor)
+    assert (back.supported == m.supported).all() and not back.skipped
+    assert (
+        back.weight(0.15) == 2.0 and back.weight(0.12) == 4.0
+    )  # capped at the given max_weight
+    m.supported[:] = False
+    assert GCModel.from_tsv(m.to_tsv()).skipped
+
+
+def test_gcmodel_from_tsv_rejects_bad_tables():
+    with pytest.raises(ValueError, match="not a GC model TSV"):
+        GCModel.from_tsv("header\n0.00\t1\t1\t1\t1\t1\n")
+    with pytest.raises(ValueError, match="not a GC model TSV"):
+        GCModel.from_tsv("h\n0.00\t1\t1\t1\t1\n0.50\t1\t1\t1\t1\n")
+    with pytest.raises(ValueError, match="3 bins, expected 2"):
+        GCModel.from_tsv(
+            "h\n" + "".join(f"{x}\t1\t1\t1\t1\t1\n" for x in ("0.0", "0.5", "1.0"))
+        )
+
+
+def test_seqentry_parse_str_roundtrip_and_errors():
+    lines = [
+        "s\tcov\t1 2 3",
+        "s\tambcov\t0 1 0",
+        "s\tsnp\t1\tA\t1\t2\t3\t4",
+        "s\tins\t2\t3\t4.5",
+        "s\tdel\t1\t2\t6\t0.25",
+    ]
+    se = SeqEntry.parse(lines)
+    assert (
+        se.seqname == "s" and list(se.cov) == [1, 2, 3] and list(se.ambcov) == [0, 1, 0]
+    )
+    assert (se.snplist[0].pos, se.snplist[0].refc, se.snplist[0].gc) == (1, "A", 4)
+    assert (se.indellist[0].type, se.indellist[0].freq) == ("ins", None)
+    assert (se.indellist[1].type, se.indellist[1].freq) == ("del", 0.25)
+    assert str(se) == (
+        "s\tcov\t1.00 2.00 3.00\ns\tambcov\t0.00 1.00 0.00\n"
+        "s\tsnp\t1\tA\t1.00\t2.00\t3.00\t4.00\ns\tins\t2\t3\t4.50\ns\tdel\t1\t2\t6.00\t0.2500"
+    )
+    assert SeqEntry.parse(lines, need_ambcov=False).ambcov is None
+    with pytest.raises(Exception, match="two coverage arrays for sequence s"):
+        SeqEntry.parse(lines[:1] + lines)
+    with pytest.raises(Exception, match="two amb coverage arrays for sequence s"):
+        SeqEntry.parse(lines[:2] + lines[1:2])
+    with pytest.raises(Exception, match="Unknown feature foo"):
+        SeqEntry.parse(["s\tfoo\t1"])
+    with pytest.raises(Exception, match="No coverage for s"):
+        SeqEntry.parse(lines[1:2])
+    with pytest.raises(Exception, match="No ambiguous coverage for s"):
+        SeqEntry.parse(lines[:1])
+    with pytest.raises(AssertionError):
+        SeqEntry.parse(["s\tcov\t1", "t\tambcov\t1"])
+
+
+def test_seqentry_normalize_scales_everything_but_frequency():
+    se = SeqEntry.parse(
+        [
+            "s\tcov\t2 4",
+            "s\tambcov\t6 8",
+            "s\tsnp\t1\tA\t2\t4\t6\t8",
+            "s\tdel\t1\t2\t6\t0.25",
+        ]
+    )
+    n = se.normalize(2.0)
+    assert list(n.cov) == [1, 2] and list(n.ambcov) == [3, 4]
+    assert (n.snplist[0].ac, n.snplist[0].tc, n.snplist[0].cc, n.snplist[0].gc) == (
+        1,
+        2,
+        3,
+        4,
+    )
+    assert (n.indellist[0].count, n.indellist[0].freq, n.indellist[0].pos) == (
+        3,
+        0.25,
+        1,
+    )
+    assert list(se.cov) == [2, 4]  # original untouched
+
+
+def test_seqbuilder_snp_and_coverage_exact():
+    ref = "ACGTACGTAC"
+    b = SeqBuilder(ref, "s", 30)
+    for _ in range(4):
+        b.add_read(0, "10M", 60, ref)
+    for _ in range(3):
+        b.add_read(0, "10M", 10, "ACGGACGTAC")  # T->G at position 3, ambiguous mapping
+    assert list(b.covar) == [7] * 10 and list(b.ambcovar) == [3] * 10
+    se = b.toSeqEntry(mcsnp=3, mfsnp=0.4, mcindel=1, mfindel=0)
+    assert [(s.ref, s.pos, s.refc, s.ac, s.tc, s.cc, s.gc) for s in se.snplist] == [
+        ("s", 3, "T", 0, 4, 0, 3)
+    ]
+    assert (
+        b.toSeqEntry(4, 0.4, 1, 0).snplist == []
+    )  # count threshold is inclusive, 3 < 4
+    assert b.toSeqEntry(3, 0.5, 1, 0).snplist == []  # 3/7 < 0.5
+    # soft clips and insertions do not consume the reference; reads past the end are cut
+    b = SeqBuilder("ACGTAC", "s", 0)
+    b.add_read(3, "2S5M", 60, "TTTACGT")  # 5M from 3 runs past the end: only TAC fits
+    assert list(b.covar) == [0, 0, 0, 1, 1, 1]
+    assert [list(x) for x in b.snpar[3:]] == [[0, 1, 0, 0], [1, 0, 0, 0], [0, 0, 1, 0]]
+    with pytest.raises(ValueError, match="shorter than its CIGAR in s"):
+        b.add_read(0, "6M", 60, "ACG")
+
+
+def test_seqbuilder_indels_exact():
+    ref = "ACGTACGTAC"
+    b = SeqBuilder(ref, "s", 0)
+    for _ in range(2):
+        b.add_read(0, "3M2I5M", 60, "ACGTTTACGT")
+    for _ in range(3):
+        b.add_read(0, "4M2D4M", 60, "ACGTGTAC")
+    assert list(b.covar) == [5, 5, 5, 5, 2, 2, 5, 5, 3, 3]
+
+    def got(*a):
+        return [
+            (i.type, i.pos, i.length, i.count, i.freq)
+            for i in b.toSeqEntry(1, 1, *a).indellist
+        ]
+
+    assert got(2, 0.4) == [("ins", 3, 2, 2, 0.4), ("del", 4, 2, 3, 0.6)]
+    assert got(3, 0.4) == [("del", 4, 2, 3, 0.6)]
+    assert got(2, 0.6) == [("del", 4, 2, 3, 0.6)]
+    assert got(4, 0) == []
+    # events with no depth before them are dropped; an event at position 0 uses position 0
+    b = SeqBuilder("ACGT", "s", 0)
+    b.add_read(1, "1M1D1M", 60, "CG")
+    assert b.toSeqEntry(1, 1, 1, 0).indellist[0].pos == 2
+    b = SeqBuilder("ACGT", "s", 0)
+    b.add_read(
+        0, "2D2M", 60, "GT"
+    )  # deletion at position 0: nothing before it, dropped
+    assert b.toSeqEntry(1, 1, 1, 0).indellist == []
